@@ -17,3 +17,7 @@ export const LOCK_FILE = join(SKILLSYNC_DIR, '.pull-lock');
 export const BACKUPS_DIR = join(SKILLSYNC_DIR, 'backups');
 export const UPDATE_CHECK_FILE = join(SKILLSYNC_DIR, '.update-check.json');
 export const ARCHIVE_DIR = join(SKILLSYNC_DIR, 'archive');
+export const AGENTS_DIR = join(CLAUDE_DIR, 'agents');
+export const REPO_AGENTS_DIR = join(REPO_DIR, 'agents');
+export const ARCHIVE_AGENTS_DIR = join(SKILLSYNC_DIR, 'archive-agents');
+export const POLICY_FILENAME = 'skillsync.policy.json';

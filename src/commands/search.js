@@ -5,6 +5,7 @@ import { readRegistry, writeRegistry } from '../lib/registry.js';
 import { embedText, cosineSimilarity, isValidEmbedding } from '../lib/semantic.js';
 import { log } from '../lib/logger.js';
 import { SkillSyncError } from '../lib/errors.js';
+import { KINDS, section } from '../lib/items.js';
 
 const DEFAULT_LIMIT = 8;
 
@@ -71,19 +72,26 @@ function formatRow(hit) {
 }
 
 function collectSkills(registry) {
-  // The registry KEY is the directory name and is what addSkillToRegistry uses.
+  // The registry KEY is the directory/file name and is what addItemToRegistry uses.
   // metadata.name (the inner s.name field) can diverge from the key, so we key off
   // the entry key for round-trip persistence to work reliably.
-  return Object.entries(registry.skills || {})
-    .filter(([, s]) => s)
-    .map(([key, s]) => ({
-      key,
-      name: s.name || key,
-      description: s.description || '',
-      version: s.skillVersion,
-      pushedBy: s.pushedBy,
-      descriptionEmbedding: s.descriptionEmbedding,
-    }));
+  const out = [];
+  for (const kind of KINDS) {
+    for (const [regKey, s] of Object.entries(section(registry, kind))) {
+      if (!s) continue;
+      out.push({
+        key: kind.id(regKey),
+        regKey,
+        kind,
+        name: kind.kind === 'agent' ? kind.id(s.name || regKey) : (s.name || regKey),
+        description: s.description || '',
+        version: s.skillVersion,
+        pushedBy: s.pushedBy,
+        descriptionEmbedding: s.descriptionEmbedding,
+      });
+    }
+  }
+  return out;
 }
 
 // Lazy-generate embeddings for skills that don't have one yet.
@@ -111,7 +119,7 @@ async function ensureEmbeddings(skills) {
 async function persistEmbeddings(skills, registry) {
   let changed = false;
   for (const s of skills) {
-    const reg = registry.skills?.[s.key];
+    const reg = section(registry, s.kind)[s.regKey];
     if (reg && isValidEmbedding(s.descriptionEmbedding) && !isValidEmbedding(reg.descriptionEmbedding)) {
       reg.descriptionEmbedding = s.descriptionEmbedding;
       changed = true;
@@ -169,7 +177,9 @@ function showSelected(skills, key) {
   log.dim('Next steps:');
   log.dim(`  skillsync diff ${skill.key}`);
   log.dim(`  skillsync archive ${skill.key}`);
-  log.dim(`  open ~/.claude/skills/${skill.key}/SKILL.md`);
+  log.dim(skill.kind.kind === 'agent'
+    ? `  open ~/.claude/agents/${skill.regKey}.md`
+    : `  open ~/.claude/skills/${skill.key}/SKILL.md`);
 }
 
 async function runBatch(query, skills, registry, options) {

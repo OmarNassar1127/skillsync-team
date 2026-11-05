@@ -1,5 +1,5 @@
 import chalk from 'chalk';
-import { listArchivedSkills } from '../lib/skills.js';
+import { listAllArchived } from './unarchive.js';
 import { log } from '../lib/logger.js';
 
 function timeAgo(isoString) {
@@ -17,7 +17,7 @@ function timeAgo(isoString) {
 }
 
 export async function archived() {
-  const items = await listArchivedSkills();
+  const items = await listAllArchived();
 
   if (items.length === 0) {
     log.info('Archive is empty.');
@@ -25,7 +25,7 @@ export async function archived() {
     return;
   }
 
-  log.header(`Archived skills (${items.length})`);
+  log.header(`Archived ${items.some(i => i.kind.kind === 'agent') ? 'items' : 'skills'} (${items.length})`);
 
   for (const item of items) {
     const m = item.meta || {};
@@ -41,5 +41,5 @@ export async function archived() {
   }
 
   log.newline();
-  log.dim(`Stored at ~/.skillsync/archive/. Run "skillsync unarchive [name]" to restore.`);
+  log.dim(`Stored at ~/.skillsync/archive/${items.some(i => i.kind.kind === 'agent') ? ' and ~/.skillsync/archive-agents/' : ''}. Run "skillsync unarchive [name]" to restore.`);
 }

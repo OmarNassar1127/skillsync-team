@@ -1,19 +1,18 @@
 import fs from 'fs-extra';
-import { join } from 'node:path';
 import chalk from 'chalk';
-import { SKILLS_DIR, REPO_SKILLS_DIR } from '../lib/paths.js';
 import { readConfig } from '../lib/config.js';
 import { readRegistry } from '../lib/registry.js';
-import { listLocalSkills, computeChecksum, listArchivedSkills } from '../lib/skills.js';
 import { log } from '../lib/logger.js';
+import { KINDS, section, listLocalItems } from '../lib/items.js';
+import { ignoredSet } from './ignore.js';
 
 export async function list() {
   const config = await readConfig();
   const registry = await readRegistry();
-  const localSkills = await listLocalSkills();
+  const localItems = await listLocalItems();
+  const ignored = ignoredSet(config);
 
-  const localNames = new Set(localSkills.map(s => s.name));
-  const remoteNames = new Set(Object.keys(registry.skills));
+  const localIds = new Set(localItems.map(s => s.id));
 
   const synced = [];
   const localChanges = [];
@@ -21,38 +20,36 @@ export async function list() {
   const remoteOnly = [];
   const invalid = [];
 
-  for (const skill of localSkills) {
-    if (skill.metadata?.invalid) {
-      invalid.push(skill);
+  for (const item of localItems) {
+    const { kind, name, id } = item;
+    const row = { ...item, name: id };
+    if (item.metadata?.invalid) {
+      invalid.push(row);
       continue;
     }
-    if (remoteNames.has(skill.name)) {
-      const remoteEntry = registry.skills[skill.name];
-      const localChecksum = await computeChecksum(skill.path);
-
-      if (localChecksum === remoteEntry.checksum) {
-        synced.push({ ...skill, remote: remoteEntry });
-      } else {
-        const repoDir = join(REPO_SKILLS_DIR, skill.name);
-        if (await fs.pathExists(repoDir)) {
-          const repoChecksum = await computeChecksum(repoDir);
-          if (localChecksum === repoChecksum) {
-            synced.push({ ...skill, remote: remoteEntry });
-          } else {
-            localChanges.push({ ...skill, remote: remoteEntry });
-          }
-        } else {
-          localChanges.push({ ...skill, remote: remoteEntry });
-        }
-      }
+    const remoteEntry = section(registry, kind)[name];
+    if (!remoteEntry) {
+      localOnly.push(row);
+      continue;
+    }
+    const localChecksum = await kind.checksum(item.path);
+    if (localChecksum === remoteEntry.checksum) {
+      synced.push({ ...row, remote: remoteEntry });
+      continue;
+    }
+    const repoPath = kind.repoPath(name);
+    if (await fs.pathExists(repoPath) && await kind.checksum(repoPath) === localChecksum) {
+      synced.push({ ...row, remote: remoteEntry });
     } else {
-      localOnly.push(skill);
+      localChanges.push({ ...row, remote: remoteEntry });
     }
   }
 
-  for (const name of remoteNames) {
-    if (!localNames.has(name)) {
-      remoteOnly.push(registry.skills[name]);
+  for (const kind of KINDS) {
+    for (const [name, entry] of Object.entries(section(registry, kind))) {
+      if (!localIds.has(kind.id(name))) {
+        remoteOnly.push({ ...entry, name: kind.id(name) });
+      }
     }
   }
 
@@ -76,8 +73,9 @@ export async function list() {
   if (localOnly.length > 0) {
     log.header('Local only:');
     for (const s of localOnly) {
-      const excluded = config.excludeSkills?.includes(s.name);
-      const note = excluded ? chalk.dim('(excluded)') : chalk.dim('(not shared)');
+      const note = config.excludeSkills?.includes(s.name)
+        ? chalk.dim('(excluded)')
+        : ignored.has(s.name) ? chalk.dim('(ignored)') : chalk.dim('(not shared)');
       log.skill(s.name, note);
     }
   }
@@ -98,7 +96,10 @@ export async function list() {
     }
   }
 
-  const archived = await listArchivedSkills();
+  const archived = [];
+  for (const kind of KINDS) {
+    for (const a of await kind.listArchived()) archived.push({ ...a, entry: kind.id(a.entry) });
+  }
   if (archived.length > 0) {
     log.header('Archived:');
     for (const a of archived) {
@@ -115,9 +116,12 @@ export async function list() {
   }
 
   log.newline();
-  const total = synced.length + localChanges.length + localOnly.length + remoteOnly.length;
+  const all = [...synced, ...localChanges, ...localOnly, ...remoteOnly];
+  const total = all.length;
+  const agentCount = all.filter(s => s.name.startsWith('agent:')).length;
+  const what = agentCount > 0 ? `items (${total - agentCount} skills, ${agentCount} subagents; ` : 'skills (';
   const archivedSuffix = archived.length > 0 ? `, ${archived.length} archived` : '';
-  log.dim(`${total} total skills (${synced.length} synced, ${localOnly.length} local, ${remoteOnly.length} remote${archivedSuffix})`);
+  log.dim(`${total} total ${what}${synced.length} synced, ${localOnly.length} local, ${remoteOnly.length} remote${archivedSuffix})`);
 }
 
 function timeAgo(isoString) {

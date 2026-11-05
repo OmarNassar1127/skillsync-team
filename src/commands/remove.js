@@ -1,13 +1,10 @@
 import fs from 'fs-extra';
-import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { REPO_SKILLS_DIR } from '../lib/paths.js';
 import { readConfig } from '../lib/config.js';
 import { pullLatest, commitAndPush } from '../lib/git.js';
 import { readRegistry, writeRegistry, removeSkillFromRegistry, generateReadme } from '../lib/registry.js';
-import { SkillNotFoundError, SkillSyncError } from '../lib/errors.js';
 import { log, spinner } from '../lib/logger.js';
-import { isValidSkillName } from '../lib/skills.js';
+import { parseSelector, section, notFound, invalidNameError } from '../lib/items.js';
 
 async function confirm(question) {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -20,21 +17,19 @@ async function confirm(question) {
 }
 
 export async function remove(skillName) {
-  if (!isValidSkillName(skillName)) {
-    throw new SkillSyncError(
-      `Invalid skill name: "${skillName}".`,
-      'Skill names must contain only letters, digits, dashes, dots, or underscores — and must not be a relative path.'
-    );
+  const { kind, name, id } = parseSelector(skillName);
+  if (!kind.isValidName(name)) {
+    throw invalidNameError(skillName);
   }
 
   const config = await readConfig();
 
   const registry = await readRegistry();
-  if (!registry.skills[skillName]) {
-    throw new SkillNotFoundError(skillName, 'remote');
+  if (!section(registry, kind)[name]) {
+    throw notFound(kind, name, 'remote');
   }
 
-  const ok = await confirm(`Remove "${skillName}" from shared repo? (local copy will be kept)`);
+  const ok = await confirm(`Remove "${id}" from shared repo? (local copy will be kept)`);
   if (!ok) {
     log.info('Cancelled.');
     return;
@@ -44,19 +39,19 @@ export async function remove(skillName) {
   await pullLatest();
   s1.succeed('Pulled latest');
 
-  const skillDir = join(REPO_SKILLS_DIR, skillName);
-  if (await fs.pathExists(skillDir)) {
-    await fs.remove(skillDir);
+  const repoPath = kind.repoPath(name);
+  if (await fs.pathExists(repoPath)) {
+    await fs.remove(repoPath);
   }
 
-  await removeSkillFromRegistry(registry, skillName);
+  await removeSkillFromRegistry(registry, name, kind.registryKey);
   await writeRegistry(registry);
   await generateReadme(registry, config.repoUrl);
 
-  const commitMsg = `remove: ${skillName} by ${config.author}`;
+  const commitMsg = `remove: ${id} by ${config.author}`;
   const s2 = spinner('Pushing to remote...');
   await commitAndPush(commitMsg);
-  s2.succeed(`Removed ${skillName} from shared repo`);
+  s2.succeed(`Removed ${id} from shared repo`);
 
-  log.success('Skill removed from shared repo. Local copy preserved.');
+  log.success(`${kind.kind === 'skill' ? 'Skill' : 'Subagent'} removed from shared repo. Local copy preserved.`);
 }

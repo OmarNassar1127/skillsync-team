@@ -1,16 +1,25 @@
 import fs from 'fs-extra';
-import { join } from 'node:path';
 import chalk from 'chalk';
-import { SKILLS_DIR, REPO_SKILLS_DIR, BACKUPS_DIR } from '../lib/paths.js';
 import { readConfig, updateConfig } from '../lib/config.js';
 import { pullLatest } from '../lib/git.js';
 import { readRegistry } from '../lib/registry.js';
-import { computeChecksum, copySkillFromRepo, backupSkill, getSkillTimestamps, effectiveSortTime, isValidSkillName } from '../lib/skills.js';
+import { effectiveSortTime } from '../lib/skills.js';
 import { log, spinner } from '../lib/logger.js';
 import { pickSkillsToPull } from '../lib/picker.js';
+import { readPolicy } from '../lib/policy.js';
+import { KINDS, section, nounFor, parseSelector } from '../lib/items.js';
 
 function isInteractive() {
   return process.stdin.isTTY && process.stdout.isTTY;
+}
+
+// A subagent from the shared repo is installed only if it passes validation and the
+// repo policy. This also catches agents committed by hand, bypassing `skillsync push`.
+async function agentRefusal(kind, repoPath, policyState) {
+  if (kind.kind !== 'agent') return null;
+  if (policyState.error) return `repo policy unreadable: ${policyState.error}`;
+  const { errors } = kind.validate(repoPath, policyState.policy);
+  return errors.length > 0 ? errors.join(' ') : null;
 }
 
 export async function pull(options) {
@@ -26,17 +35,30 @@ export async function pull(options) {
   }
 
   const registry = await readRegistry();
-  const allRegistryKeys = Object.keys(registry.skills);
+  const policyState = {};
+  try {
+    policyState.policy = await readPolicy();
+  } catch (err) {
+    policyState.error = err.message;
+  }
+
+  const wanted = options.skill ? parseSelector(options.skill).id : null;
 
   // Filter out any malformed registry keys (path traversal, slashes, null bytes).
-  // A malicious shared repo could try to write outside ~/.claude/skills/ via crafted keys.
-  const remoteSkills = allRegistryKeys.filter(name => isValidSkillName(name));
-  const rejected = allRegistryKeys.length - remoteSkills.length;
+  // A malicious shared repo could try to write outside ~/.claude/ via crafted keys.
+  const remote = [];
+  let rejected = 0;
+  for (const kind of KINDS) {
+    for (const name of Object.keys(section(registry, kind))) {
+      if (kind.isValidName(name)) remote.push({ kind, name, id: kind.id(name) });
+      else rejected++;
+    }
+  }
   if (rejected > 0) {
     log.warn(`Ignored ${rejected} registry entr${rejected === 1 ? 'y' : 'ies'} with invalid skill name(s). Possible tampering — check the shared repo.`);
   }
 
-  if (remoteSkills.length === 0) {
+  if (remote.length === 0) {
     log.info('No skills in shared repo yet.');
     return;
   }
@@ -45,50 +67,37 @@ export async function pull(options) {
   const updatedRows = [];
   const unchangedSkills = [];
 
-  for (const skillName of remoteSkills) {
-    if (options.skill && options.skill !== skillName) continue;
+  for (const { kind, name, id } of remote) {
+    if (wanted && wanted !== id) continue;
 
-    const localDir = join(SKILLS_DIR, skillName);
-    const repoDir = join(REPO_SKILLS_DIR, skillName);
+    const entry = section(registry, kind)[name];
+    const localPath = kind.localPath(name);
+    const repoPath = kind.repoPath(name);
 
-    if (!await fs.pathExists(repoDir)) continue;
+    if (!await fs.pathExists(repoPath)) continue;
 
-    if (!await fs.pathExists(localDir)) {
-      const ts = await getSkillTimestamps(repoDir);
-      newRows.push({
-        name: skillName,
-        status: 'new',
-        version: registry.skills[skillName].skillVersion,
-        pushedBy: registry.skills[skillName].pushedBy,
-        bornAt: ts.bornAt,
-        newestMtime: ts.newestMtime,
-      });
+    const row = { name: id, kind, itemName: name, version: entry.skillVersion, pushedBy: entry.pushedBy };
+
+    if (!await fs.pathExists(localPath)) {
+      const ts = await kind.timestamps(repoPath);
+      newRows.push({ ...row, status: 'new', bornAt: ts.bornAt, newestMtime: ts.newestMtime });
       continue;
     }
 
-    const localChecksum = await computeChecksum(localDir);
-    const remoteChecksum = registry.skills[skillName].checksum;
-
-    if (localChecksum === remoteChecksum) {
-      unchangedSkills.push(skillName);
+    const localChecksum = await kind.checksum(localPath);
+    if (localChecksum === entry.checksum) {
+      unchangedSkills.push(id);
       continue;
     }
 
-    const repoChecksum = await computeChecksum(repoDir);
+    const repoChecksum = await kind.checksum(repoPath);
     if (localChecksum === repoChecksum) {
-      unchangedSkills.push(skillName);
+      unchangedSkills.push(id);
       continue;
     }
 
-    const ts = await getSkillTimestamps(repoDir);
-    updatedRows.push({
-      name: skillName,
-      status: 'updated',
-      version: registry.skills[skillName].skillVersion,
-      pushedBy: registry.skills[skillName].pushedBy,
-      bornAt: ts.bornAt,
-      newestMtime: ts.newestMtime,
-    });
+    const ts = await kind.timestamps(repoPath);
+    updatedRows.push({ ...row, status: 'updated', bornAt: ts.bornAt, newestMtime: ts.newestMtime });
   }
 
   const candidateRows = [...newRows, ...updatedRows].sort(
@@ -99,7 +108,7 @@ export async function pull(options) {
     await updateConfig({ lastPull: new Date().toISOString() });
     log.success('Everything is up to date.');
     if (unchangedSkills.length > 0) {
-      log.dim(`Unchanged: ${unchangedSkills.length} skills`);
+      log.dim(`Unchanged: ${unchangedSkills.length} ${nounFor(unchangedSkills, 2)}`);
     }
     return;
   }
@@ -120,22 +129,19 @@ export async function pull(options) {
   const updatedApplied = [];
   const skippedUnsafe = [];
 
-  for (const row of newRows) {
+  for (const row of [...newRows, ...updatedRows]) {
     if (!selectedSet.has(row.name)) continue;
     try {
-      await copySkillFromRepo(row.name, REPO_SKILLS_DIR, SKILLS_DIR);
-      newApplied.push(row);
-    } catch (err) {
-      skippedUnsafe.push({ name: row.name, reason: err.message });
-    }
-  }
-
-  for (const row of updatedRows) {
-    if (!selectedSet.has(row.name)) continue;
-    try {
-      const backupPath = await backupSkill(row.name, SKILLS_DIR, BACKUPS_DIR);
-      await copySkillFromRepo(row.name, REPO_SKILLS_DIR, SKILLS_DIR);
-      updatedApplied.push({ ...row, backupPath });
+      const refusal = await agentRefusal(row.kind, row.kind.repoPath(row.itemName), policyState);
+      if (refusal) throw new Error(refusal);
+      if (row.status === 'new') {
+        await row.kind.copyFromRepo(row.itemName);
+        newApplied.push(row);
+      } else {
+        const backupPath = await row.kind.backup(row.itemName);
+        await row.kind.copyFromRepo(row.itemName);
+        updatedApplied.push({ ...row, backupPath });
+      }
     } catch (err) {
       skippedUnsafe.push({ name: row.name, reason: err.message });
     }
@@ -145,31 +151,37 @@ export async function pull(options) {
 
   log.newline();
 
-  if (newApplied.length > 0) {
-    log.header('New skills:');
-    for (const r of newApplied) {
-      log.skill(`+ ${r.name}`, `by ${r.pushedBy}`);
+  for (const [rows, mark, title, suffix] of [
+    [newApplied, '+', 'New', ''],
+    [updatedApplied, '~', 'Updated', ' (backed up)'],
+  ]) {
+    const skills = rows.filter(r => r.kind.kind === 'skill');
+    const agents = rows.filter(r => r.kind.kind === 'agent');
+    if (skills.length > 0) {
+      log.header(`${title} skills:`);
+      for (const r of skills) log.skill(`${mark} ${r.name}`, `by ${r.pushedBy}${suffix}`);
     }
-  }
-
-  if (updatedApplied.length > 0) {
-    log.header('Updated skills:');
-    for (const r of updatedApplied) {
-      log.skill(`~ ${r.name}`, `by ${r.pushedBy} (backed up)`);
+    if (agents.length > 0) {
+      log.header(`${title} subagents:`);
+      for (const r of agents) log.skill(`${mark} ${r.name}`, `by ${r.pushedBy}${suffix}`);
     }
   }
 
   if (unchangedSkills.length > 0) {
-    log.dim(`\n  Unchanged: ${unchangedSkills.length} skills`);
+    log.dim(`\n  Unchanged: ${unchangedSkills.length} ${nounFor(unchangedSkills, 2)}`);
   }
 
   if (skippedUnsafe.length > 0) {
-    log.warn(`Skipped ${skippedUnsafe.length} unsafe skill(s) — possible tampering in the shared repo:`);
+    const what = skippedUnsafe.every(s => !s.name.startsWith('agent:'))
+      ? 'skill(s) — possible tampering in the shared repo:'
+      : 'item(s) — possible tampering in the shared repo, or a repo policy violation:';
+    log.warn(`Skipped ${skippedUnsafe.length} unsafe ${what}`);
     for (const s of skippedUnsafe) {
       log.skill(chalk.red(s.name), chalk.red(s.reason));
     }
   }
 
+  const applied = [...newApplied, ...updatedApplied].map(r => r.name);
   const skipped = candidateRows.length - selected.length;
   log.newline();
   if (skipped > 0) {
@@ -177,6 +189,6 @@ export async function pull(options) {
       `Pulled ${newApplied.length} new, ${updatedApplied.length} updated. Skipped ${skipped}.`
     );
   } else {
-    log.success(`Pulled ${newApplied.length} new, ${updatedApplied.length} updated skill(s).`);
+    log.success(`Pulled ${newApplied.length} new, ${updatedApplied.length} updated ${applied.length ? nounFor(applied, 1) : 'skill'}(s).`);
   }
 }

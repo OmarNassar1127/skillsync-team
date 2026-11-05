@@ -4,6 +4,13 @@
 
 You and your team use [Claudeception](https://github.com/OmarNassar1127/Claudeception) to extract reusable skills from work sessions. But those skills are siloed on individual machines. SkillSync bridges the gap — a shared Git repo as the single source of truth, a CLI to push and pull, and an auto-sync hook so everyone stays current.
 
+## What's new in 3.2
+
+- **Subagents.** SkillSync syncs `~/.claude/agents/<name>.md` files as well as skills. Address a subagent as `agent:<name>` in every command: `skillsync push agent:reviewer`, `skillsync diff agent:reviewer`. `skillsync pull` gets skills and subagents.
+- **Read-only CI mode.** `skillsync pull --ci` fetches the team's skills and subagents into a pipeline. It reads its config from environment variables, makes a shallow fetch, and can pin an exact commit with `--ref`. Write commands refuse to run in CI.
+- **Repo policy.** An optional `skillsync.policy.json` in the shared repo limits the tools a shared subagent can have. See [Repo policy](#repo-policy).
+- **`skillsync ignore`.** Hide unpushed skills and subagents from the `skillsync push` picker. See [Ignore](#ignore).
+
 ## What's new in 3.1
 
 - **`skillsync search`** — true semantic search across your team's skills. Runs **offline** via a local ONNX model (`Xenova/all-MiniLM-L6-v2`). No API key, no network at search time. Two modes: interactive type-as-you-go search bar (no args) or scriptable batch mode (`skillsync search "query"`). Hybrid scoring: substring matches return in ~30ms, fuzzy queries fall through to semantic in ~150ms with the model cached. Embeddings ride along in `registry.json` and are computed at push time so the whole team benefits.
@@ -133,6 +140,9 @@ Now skills auto-pull at the start of each Claude Code session (1-hour cooldown).
 | `skillsync archived` | List archived skills with metadata |
 | `skillsync completion <shell>` | Print a tab-completion script for bash, zsh, or fish |
 | `skillsync search [query]` | Semantic search across all known skills (interactive if no query) |
+| `skillsync ignore [items...]` | Hide unpushed items from the push picker. No name → picker. `--list`, `--remove <item>` |
+
+Every command that takes a skill name also takes `agent:<name>` for a subagent.
 
 ### Push flags
 
@@ -148,8 +158,11 @@ Now skills auto-pull at the start of each Claude Code session (1-hour cooldown).
 | Flag | Description |
 |------|-------------|
 | `-a, --all` | Pull everything, skip the picker |
-| `-s, --skill <name>` | Pull only a specific skill |
+| `-s, --skill <name>` | Pull only one skill (or `agent:<name>`) |
 | `--theirs` | Accept remote version on conflicts |
+| `--ci` | Read-only CI mode. Also on when `CI=true`. See [CI mode](#ci-mode) |
+| `--ref <sha\|tag>` | CI mode: fetch this exact commit, tag or branch |
+| `--into <dir>` | CI mode: write into `<dir>/skills` and `<dir>/agents` instead of `~/.claude` |
 
 ## Auto Version Bump (2.0)
 
@@ -189,6 +202,101 @@ SkillSync uses Git as the transport layer. No server, no database, no accounts �
 - On each session start, it silently pulls the latest skills
 - 1-hour cooldown prevents excessive git operations
 - Fails silently — never blocks your Claude Code session
+
+## Subagents
+
+A subagent is one file: `~/.claude/agents/<name>.md`, with YAML frontmatter (`name`, `description`, optional `tools`, optional `model`) and a markdown body.
+
+```bash
+skillsync push agent:code-reviewer     # share one subagent
+skillsync pull                         # gets skills and subagents
+skillsync diff agent:code-reviewer
+skillsync archive agent:code-reviewer  # moves it to ~/.skillsync/archive-agents/
+```
+
+- The shared repo stores subagents in `agents/<name>.md`, with the same version, author and checksum metadata as skills (`registry.json` → `agents`).
+- Only top-level `*.md` files in `~/.claude/agents/` count. SkillSync ignores dotfiles, subfolders and symlinks. Claude Code also reads subfolders; SkillSync does not sync them.
+- `push` refuses a subagent when the frontmatter is missing, `name` is not the file name, or `description` is empty.
+- `push` and `pull` refuse a subagent with `hooks`, `mcpServers`, or a `permissionMode` other than `default` or `plan`. These fields can run commands or skip permission prompts on every machine that pulls the subagent. To allow a field, add it to `allowFields` in the repo policy.
+- The auto-sync hook (`skillsync link`) copies subagents too, but never one that has `hooks`, `mcpServers` or `permissionMode`. Run `skillsync link` again to update an installed hook.
+
+SkillSync 3.1 and earlier ignore the `agents` section. They keep it when they push, but the README they generate does not list subagents.
+
+## Repo policy
+
+Put `skillsync.policy.json` at the root of the shared repo to limit the tools of shared subagents:
+
+```json
+{
+  "agents": {
+    "allowedTools": ["Read", "Grep", "Glob", "Bash(git *)", "mcp__github__*"],
+    "deniedTools": ["mcp__prod-*"],
+    "allowFields": []
+  }
+}
+```
+
+- `*` matches any characters. `Bash(git status)` matches the pattern `Bash` and the pattern `Bash(git *)`.
+- A tool that matches `deniedTools` is refused. When `allowedTools` is set, every tool must match it.
+- When the policy sets `allowedTools` or `deniedTools`, a subagent must list its `tools`. A subagent without `tools` gets every tool, so SkillSync refuses it.
+- `push` refuses a subagent that breaks the policy and names the tool. `--force` does not bypass the policy.
+- `pull` and `pull --ci` also check the policy, so a subagent committed to the repo by hand is refused too.
+
+The policy is a guardrail, not access control: a person who can push to the repo can also edit the policy file. To protect the policy, use branch protection or CODEOWNERS on the shared repo.
+
+## Ignore
+
+`skillsync ignore` opens the same picker as `skillsync push`. Check the items you never want to push. After that, the push picker and `push --all` do not show them.
+
+```bash
+skillsync ignore                          # picker; ignored items start checked, uncheck to un-ignore
+skillsync ignore scratch-notes agent:wip  # ignore by name
+skillsync ignore --list
+skillsync ignore --remove scratch-notes
+```
+
+The ignore list is local to your machine (`~/.skillsync/config.json` → `ignore`). `skillsync push <name>` still pushes an ignored item when you name it. `excludeSkills` is different: the picker shows excluded skills as disabled, and `--force` pushes them.
+
+## CI mode
+
+`skillsync pull --ci` installs the team's skills and subagents in a pipeline. It is read-only.
+
+```yaml
+- name: Fetch team skills and subagents
+  env:
+    CI: "true"
+    SKILLSYNC_REPO: ${{ secrets.SKILLSYNC_REPO }}
+    SKILLSYNC_TOKEN: ${{ secrets.SKILLSYNC_READ_TOKEN }}
+    SKILLSYNC_ONLY: my-skill,another-skill,agent:my-reviewer
+  run: npx skillsync-team@3.2.0 pull --ci --ref v1.4.0
+```
+
+Use `npx skillsync-team`, not `npx skillsync`. On npm, `skillsync` is a different package. Pin the version (`npx skillsync-team@3.2.0`) so the pipeline does not run a new release without review.
+
+| Variable | Description |
+|----------|-------------|
+| `SKILLSYNC_REPO` | URL of the shared repo (required) |
+| `SKILLSYNC_TOKEN` | Read-only token for an HTTPS repo. Optional for public repos and SSH |
+| `SKILLSYNC_TOKEN_USER` | User name sent with the token. Default `x-access-token` (GitHub). For a GitLab deploy token, set the deploy token user name |
+| `SKILLSYNC_ONLY` | Comma list of items to install, for example `my-skill,agent:my-reviewer`. Default: all |
+
+- CI mode is on with `--ci` or when `CI` is `true`, `1` or `yes`. GitHub Actions and most CI systems set `CI=true`.
+- It does not run `init`, does not ask questions, does not use `~/.skillsync`, and never installs the auto-sync hook.
+- `--ref <sha|tag|branch>` fetches that exact version. Use a full commit SHA or a tag for reproducible runs.
+- It writes into `~/.claude/skills/` and `~/.claude/agents/`, or into `--into <dir>` as the `.claude` root. It replaces each installed item completely.
+- `push`, `remove`, `archive`, `unarchive`, `link`, `unlink`, `init` and `ignore` exit with code 1 in CI mode.
+- It fails with a non-zero exit, before it writes anything, when authentication or the network fails, a requested item does not exist, an item contains a symlink, an item does not match its registry checksum, or a subagent breaks the repo policy.
+- It sends the token as an HTTP header through git environment variables. The token is not in the command line, not in `.git/config`, and not in the output.
+- It prints the repo commit SHA and one line per item:
+
+```
+skillsync: https://github.com/team/shared-skills.git @ 4f2a9c0e1b7d...
+  skill  my-skill  v1.2.0
+  agent  my-reviewer  v1.0.3
+skillsync: 2 item(s) written to /home/runner/.claude (commit 4f2a9c0e1b7d...)
+```
+
+The read-only guarantee comes from the token. Give the pipeline a token that can only read the repo (a GitHub fine-grained token with Contents: read, or a deploy key without write access). The CLI refusal is a second layer.
 
 ## Sync Model
 
@@ -238,7 +346,9 @@ my-skill/
 └── scripts/           # Optional: helper scripts
 ```
 
-SkillSync copies the **entire directory**, excluding `.git/` and `.DS_Store` files. Symlinks are dereferenced — the actual file content is copied, not the symlink.
+SkillSync copies the **entire directory**, excluding `.git/` and `.DS_Store` files. SkillSync refuses a skill that contains a symlink (since 3.1.3).
+
+Each subagent is one file in `~/.claude/agents/`. See [Subagents](#subagents).
 
 ## Config
 
@@ -249,6 +359,7 @@ Stored at `~/.skillsync/config.json`:
   "repoUrl": "git@github.com:team/shared-skills.git",
   "author": "Omar Nassar",
   "excludeSkills": [],
+  "ignore": ["scratch-notes", "agent:wip"],
   "autoSync": false
 }
 ```
@@ -261,9 +372,13 @@ SkillSync auto-generates the repo structure:
 shared-skills-repo/
 ├── README.md              # Auto-generated skill table
 ├── registry.json          # Machine-readable manifest
-└── skills/
-    ├── claudeception/
-    ├── stripe-api-2026-changes/
+├── skillsync.policy.json  # Optional: subagent tool policy
+├── skills/
+│   ├── claudeception/
+│   ├── stripe-api-2026-changes/
+│   └── ...
+└── agents/
+    ├── code-reviewer.md
     └── ...
 ```
 

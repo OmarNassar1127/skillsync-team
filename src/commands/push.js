@@ -1,48 +1,38 @@
-import { join } from 'node:path';
 import fs from 'fs-extra';
 import chalk from 'chalk';
-import { SKILLS_DIR, REPO_SKILLS_DIR } from '../lib/paths.js';
 import { readConfig, updateConfig } from '../lib/config.js';
-import {
-  parseSkillMetadata,
-  computeChecksum,
-  listSkillFiles,
-  copySkillToRepo,
-  listLocalSkills,
-  bumpSkillVersion,
-  validateSkillForPush,
-  getSkillTimestamps,
-  effectiveSortTime,
-  validateSkillName,
-} from '../lib/skills.js';
+import { effectiveSortTime } from '../lib/skills.js';
 import { pullLatest, commitAndPush } from '../lib/git.js';
 import {
   readRegistry,
   writeRegistry,
-  addSkillToRegistry,
+  addItemToRegistry,
   generateReadme,
   registerMember,
   incrementMemberPush,
 } from '../lib/registry.js';
-import { SkillNotFoundError, SkillSyncError } from '../lib/errors.js';
+import { SkillSyncError } from '../lib/errors.js';
 import { log, spinner } from '../lib/logger.js';
 import { pickSkillsToPush } from '../lib/picker.js';
 import { embedText } from '../lib/semantic.js';
+import { readPolicy } from '../lib/policy.js';
+import { parseSelector, section, notFound, nounFor, listLocalItems } from '../lib/items.js';
+import { ignoredSet } from './ignore.js';
 
 const VALID_BUMP_LEVELS = new Set(['patch', 'minor', 'major', 'none']);
 
-async function classifySkill(skill, registry, config) {
-  const skillDir = skill.path;
-  const localChecksum = await computeChecksum(skillDir);
-  const existing = registry.skills[skill.name];
+async function classifyItem(item, registry, config, ignored) {
+  const { kind, name, path } = item;
+  const localChecksum = await kind.checksum(path);
+  const existing = section(registry, kind)[name];
 
   let status;
   if (!existing) {
     status = 'new';
   } else if (existing.checksum === localChecksum) {
-    const repoDir = join(REPO_SKILLS_DIR, skill.name);
-    if (await fs.pathExists(repoDir)) {
-      const repoChecksum = await computeChecksum(repoDir);
+    const repoPath = kind.repoPath(name);
+    if (await fs.pathExists(repoPath)) {
+      const repoChecksum = await kind.checksum(repoPath);
       status = repoChecksum === localChecksum ? 'synced' : 'changed';
     } else {
       status = 'synced';
@@ -51,14 +41,16 @@ async function classifySkill(skill, registry, config) {
     status = 'changed';
   }
 
-  const ts = await getSkillTimestamps(skillDir);
+  const ts = await kind.timestamps(path);
 
   return {
-    name: skill.name,
-    path: skillDir,
-    metadata: skill.metadata,
-    version: skill.metadata.version,
-    excluded: config.excludeSkills?.includes(skill.name) || false,
+    name: item.id,
+    kind,
+    path,
+    metadata: item.metadata,
+    version: item.metadata.version,
+    excluded: config.excludeSkills?.includes(item.id) || false,
+    ignored: ignored.has(item.id),
     status,
     localChecksum,
     existing,
@@ -67,11 +59,12 @@ async function classifySkill(skill, registry, config) {
   };
 }
 
-async function gatherCandidates(config, registry) {
-  const local = await listLocalSkills();
+// Every local skill and subagent with its push status, newest first.
+export async function gatherCandidates(config, registry) {
+  const ignored = ignoredSet(config);
   const rows = [];
-  for (const s of local) {
-    rows.push(await classifySkill(s, registry, config));
+  for (const item of await listLocalItems()) {
+    rows.push(await classifyItem(item, registry, config, ignored));
   }
   rows.sort((a, b) => effectiveSortTime(b) - effectiveSortTime(a));
   return rows;
@@ -88,38 +81,47 @@ function resolveBumpLevel(options) {
   return level;
 }
 
-async function pushOne(skillName, options, registry, config, bumpLevel) {
-  validateSkillName(skillName);
-  const skillDir = join(SKILLS_DIR, skillName);
-  if (!await fs.pathExists(skillDir)) {
-    throw new SkillNotFoundError(skillName);
+// The policy only matters for subagents, so it is read the first time one is pushed.
+async function policyFor(kind, cache) {
+  if (kind.kind !== 'agent') return null;
+  if (!('policy' in cache)) cache.policy = await readPolicy();
+  return cache.policy;
+}
+
+async function pushOne(id, options, registry, config, bumpLevel, cache) {
+  const { kind, name } = parseSelector(id);
+  kind.validateName(name);
+  const itemPath = kind.localPath(name);
+  if (!await fs.pathExists(itemPath)) {
+    throw notFound(kind, name);
   }
 
-  if (config.excludeSkills?.includes(skillName) && !options.force) {
+  if (config.excludeSkills?.includes(id) && !options.force) {
     throw new SkillSyncError(
-      `Skill "${skillName}" is in your exclude list.`,
+      `Skill "${id}" is in your exclude list.`,
       'Use --force to push anyway, or edit ~/.skillsync/config.json'
     );
   }
 
-  const validation = validateSkillForPush(skillDir);
+  // --force never bypasses validation or the repo policy.
+  const validation = kind.validate(itemPath, await policyFor(kind, cache));
   if (validation.errors.length > 0) {
     const issues = validation.errors.map(e => `  · ${e}`).join('\n');
     throw new SkillSyncError(
-      `${skillName} is not a valid skill:\n${issues}`,
+      `${id} is not a valid ${kind.noun}:\n${issues}`,
       'Fix the issues above and try again.'
     );
   }
   for (const w of validation.warnings) {
-    log.warn(`${skillName}: ${w}`);
+    log.warn(`${id}: ${w}`);
   }
 
-  let metadata = parseSkillMetadata(skillDir);
-  let checksum = await computeChecksum(skillDir);
-  const existing = registry.skills[skillName];
+  let metadata = kind.metadata(itemPath);
+  let checksum = await kind.checksum(itemPath);
+  const existing = section(registry, kind)[name];
 
   if (existing && existing.checksum === checksum) {
-    return { skillName, status: 'unchanged' };
+    return { skillName: id, status: 'unchanged' };
   }
 
   let bumpInfo = null;
@@ -128,13 +130,13 @@ async function pushOne(skillName, options, registry, config, bumpLevel) {
     bumpLevel !== 'none' &&
     metadata.version === existing.skillVersion
   ) {
-    bumpInfo = bumpSkillVersion(skillDir, bumpLevel, { updateDate: true });
-    metadata = parseSkillMetadata(skillDir);
-    checksum = await computeChecksum(skillDir);
+    bumpInfo = kind.bump(itemPath, bumpLevel);
+    metadata = kind.metadata(itemPath);
+    checksum = await kind.checksum(itemPath);
   }
 
-  const files = await listSkillFiles(skillDir);
-  await copySkillToRepo(skillName, SKILLS_DIR, REPO_SKILLS_DIR);
+  const files = await kind.files(itemPath);
+  await kind.copyToRepo(name);
 
   // Compute semantic embedding for skill discovery (skillsync search). Best-effort:
   // model download/load failures fall back to no embedding rather than blocking the push.
@@ -147,12 +149,12 @@ async function pushOne(skillName, options, registry, config, bumpLevel) {
     }
   }
 
-  await addSkillToRegistry(registry, skillName, metadata, config.author, files, checksum, descriptionEmbedding);
+  await addItemToRegistry(registry, kind.registryKey, name, metadata, config.author, files, checksum, descriptionEmbedding);
   registerMember(registry, config.author);
   incrementMemberPush(registry, config.author);
 
   return {
-    skillName,
+    skillName: id,
     status: existing ? 'updated' : 'created',
     version: metadata.version,
     fileCount: files.length,
@@ -163,6 +165,9 @@ async function pushOne(skillName, options, registry, config, bumpLevel) {
 
 async function resolveSkillNames(skillNameArg, options, config, registry) {
   if (skillNameArg) {
+    if (ignoredSet(config).has(parseSelector(skillNameArg).id)) {
+      log.dim(`${skillNameArg} is on your ignore list; pushing it because you named it.`);
+    }
     return [skillNameArg];
   }
 
@@ -173,20 +178,28 @@ async function resolveSkillNames(skillNameArg, options, config, registry) {
     return [];
   }
 
+  const ignoredCount = candidates.filter(c => c.ignored && c.status !== 'synced').length;
+  const visible = candidates.filter(c => !c.ignored);
+  const ignoredNote = () => {
+    if (ignoredCount > 0) log.dim(`${ignoredCount} ignored (manage with: skillsync ignore)`);
+  };
+
   if (options.all) {
-    return candidates
+    return visible
       .filter(c => options.force || !c.excluded)
       .filter(c => c.status !== 'synced')
       .map(c => c.name);
   }
 
-  const pushable = candidates.filter(c => c.status !== 'synced');
+  const pushable = visible.filter(c => c.status !== 'synced');
 
   if (pushable.length === 0) {
     log.success('Nothing to push — all local skills are in sync with the shared repo.');
+    ignoredNote();
     return [];
   }
 
+  ignoredNote();
   const selected = await pickSkillsToPush(pushable, { allowExcluded: !!options.force });
   if (selected.length === 0) {
     log.info('Nothing selected. Aborted.');
@@ -214,14 +227,15 @@ export async function push(skillNameArg, options) {
     return;
   }
 
-  log.header(`Pushing ${skillNames.length} skill${skillNames.length === 1 ? '' : 's'}`);
+  log.header(`Pushing ${skillNames.length} ${nounFor(skillNames)}`);
 
   const results = [];
   const failures = [];
+  const cache = {};
 
   for (const name of skillNames) {
     try {
-      const result = await pushOne(name, options, registry, config, bumpLevel);
+      const result = await pushOne(name, options, registry, config, bumpLevel, cache);
       results.push(result);
 
       if (result.status === 'unchanged') {
@@ -253,10 +267,10 @@ export async function push(skillNameArg, options) {
   const changed = results.filter(r => r.status !== 'unchanged');
   if (changed.length === 0) {
     if (failures.length === 0) {
-      log.success('Nothing to push — all selected skills already up to date.');
+      log.success(`Nothing to push — all selected ${nounFor(skillNames, 2)} already up to date.`);
     } else {
       throw new SkillSyncError(
-        `Push failed: ${failures.length} skill(s) errored.`,
+        `Push failed: ${failures.length} ${nounFor(failures.map(f => f.name), 1)}(s) errored.`,
         'See errors above.'
       );
     }
@@ -287,6 +301,6 @@ export async function push(skillNameArg, options) {
   if (failures.length > 0) {
     log.warn(`${changed.length} succeeded, ${failures.length} failed.`);
   } else {
-    log.success(`Pushed ${changed.length} skill${changed.length === 1 ? '' : 's'} to remote.`);
+    log.success(`Pushed ${changed.length} ${nounFor(names)} to remote.`);
   }
 }

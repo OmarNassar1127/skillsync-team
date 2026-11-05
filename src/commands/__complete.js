@@ -1,10 +1,10 @@
 import fs from 'fs-extra';
-import { SKILLS_DIR, ARCHIVE_DIR, REGISTRY_FILE } from '../lib/paths.js';
+import { SKILLS_DIR, ARCHIVE_DIR, REGISTRY_FILE, AGENTS_DIR, ARCHIVE_AGENTS_DIR } from '../lib/paths.js';
 
 const SUBCOMMANDS = [
   'init', 'push', 'pull', 'list', 'status', 'team',
   'link', 'unlink', 'remove', 'diff', 'update',
-  'archive', 'unarchive', 'archived', 'completion', 'search', 'version',
+  'archive', 'unarchive', 'archived', 'completion', 'search', 'version', 'ignore',
 ];
 
 const SHELLS = ['bash', 'zsh', 'fish'];
@@ -21,24 +21,40 @@ async function localSkillNames() {
   }
 }
 
+async function localAgentNames() {
+  try {
+    const entries = await fs.readdir(AGENTS_DIR, { withFileTypes: true });
+    return entries
+      .filter(e => e.isFile() && !e.name.startsWith('.') && e.name.endsWith('.md'))
+      .map(e => 'agent:' + e.name.slice(0, -3));
+  } catch {
+    return [];
+  }
+}
+
 async function remoteSkillNames() {
   if (!await fs.pathExists(REGISTRY_FILE)) return [];
   try {
     const r = await fs.readJson(REGISTRY_FILE);
-    return Object.keys(r.skills || {});
+    return [
+      ...Object.keys(r.skills || {}),
+      ...Object.keys(r.agents || {}).map(n => 'agent:' + n),
+    ];
   } catch {
     return [];
   }
 }
 
 async function archivedNames() {
-  if (!await fs.pathExists(ARCHIVE_DIR)) return [];
-  try {
-    const entries = await fs.readdir(ARCHIVE_DIR, { withFileTypes: true });
-    return entries.filter(e => e.isDirectory()).map(e => e.name);
-  } catch {
-    return [];
-  }
+  const read = async (dir, prefix) => {
+    try {
+      const entries = await fs.readdir(dir, { withFileTypes: true });
+      return entries.filter(e => e.isDirectory()).map(e => prefix + e.name);
+    } catch {
+      return [];
+    }
+  };
+  return [...(await read(ARCHIVE_DIR, '')), ...(await read(ARCHIVE_AGENTS_DIR, 'agent:'))];
 }
 
 // Reject anything containing shell metacharacters. Tab completion only
@@ -46,7 +62,7 @@ async function archivedNames() {
 // name explicitly. This is a critical defense — bash compgen -W expands
 // command substitution in candidate strings, so an attacker-controlled
 // skill name with $(...) could RCE during tab completion.
-const SHELL_SAFE = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/;
+const SHELL_SAFE = /^(agent:)?[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/;
 
 function print(items, partial = '') {
   for (const item of items) {
@@ -71,7 +87,8 @@ export async function complete(args) {
   switch (subcommand) {
     case 'push':
     case 'archive':
-      print(await localSkillNames(), partial);
+    case 'ignore':
+      print([...(await localSkillNames()), ...(await localAgentNames())], partial);
       return;
     case 'remove':
       print(await remoteSkillNames(), partial);
@@ -80,7 +97,7 @@ export async function complete(args) {
       print(await archivedNames(), partial);
       return;
     case 'diff': {
-      const all = new Set([...(await localSkillNames()), ...(await remoteSkillNames())]);
+      const all = new Set([...(await localSkillNames()), ...(await localAgentNames()), ...(await remoteSkillNames())]);
       print([...all].sort(), partial);
       return;
     }

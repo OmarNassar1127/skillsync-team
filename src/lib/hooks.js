@@ -49,9 +49,28 @@ if [ $? -eq 0 ]; then
     done
   fi
 
+  # Subagents: one plain .md file each. Symlinks are skipped for the same reason as above.
+  # Agents with hooks, mcpServers or permissionMode can run code or skip prompts, so the
+  # hook never installs them; "skillsync pull" checks those against skillsync.policy.json.
+  AGENTS_SRC="$REPO_DIR/agents"
+  AGENTS_DST="$HOME/.claude/agents"
+  AGENT_COUNT=0
+  if [ -d "$AGENTS_SRC" ]; then
+    mkdir -p "$AGENTS_DST"
+    for agent_file in "$AGENTS_SRC"/*.md; do
+      [ -f "$agent_file" ] && [ ! -L "$agent_file" ] || continue
+      grep -qE '^[[:space:]]*(hooks|mcpServers|permissionMode)[[:space:]]*:' "$agent_file" && continue
+      cp "$agent_file" "$AGENTS_DST/" 2>/dev/null && AGENT_COUNT=$((AGENT_COUNT + 1))
+    done
+  fi
+
   SKILL_COUNT=$(ls -d "$SKILLS_SRC"/*/ 2>/dev/null | wc -l | tr -d ' ')
-  if [ "$SKILL_COUNT" -gt "0" ]; then
-    echo "[SkillSync] $SKILL_COUNT shared team skills synced."
+  if [ "$SKILL_COUNT" -gt "0" ] || [ "$AGENT_COUNT" -gt "0" ]; then
+    if [ "$AGENT_COUNT" -gt "0" ]; then
+      echo "[SkillSync] $SKILL_COUNT shared team skills and $AGENT_COUNT subagents synced."
+    else
+      echo "[SkillSync] $SKILL_COUNT shared team skills synced."
+    fi
   fi
 fi
 `;

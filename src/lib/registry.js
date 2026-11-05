@@ -21,8 +21,14 @@ export async function writeRegistry(registry) {
 }
 
 export async function addSkillToRegistry(registry, skillName, metadata, author, files, checksum, descriptionEmbedding = null) {
-  const existing = registry.skills[skillName];
-  registry.skills[skillName] = {
+  return addItemToRegistry(registry, 'skills', skillName, metadata, author, files, checksum, descriptionEmbedding);
+}
+
+// key is the registry section: 'skills' or 'agents'.
+export async function addItemToRegistry(registry, key, name, metadata, author, files, checksum, descriptionEmbedding = null) {
+  if (!registry[key]) registry[key] = {};
+  const existing = registry[key][name];
+  const entry = {
     name: metadata.name,
     description: metadata.description.slice(0, 300),
     author: metadata.author,
@@ -36,6 +42,11 @@ export async function addSkillToRegistry(registry, skillName, metadata, author, 
     // Preserve old embedding if caller passes null (e.g. when the model isn't loadable)
     descriptionEmbedding: descriptionEmbedding ?? existing?.descriptionEmbedding ?? null,
   };
+  if (key === 'agents') {
+    entry.tools = metadata.tools;
+    entry.model = metadata.model;
+  }
+  registry[key][name] = entry;
   return registry;
 }
 
@@ -63,8 +74,8 @@ export function incrementMemberPush(registry, author) {
   return registry;
 }
 
-export async function removeSkillFromRegistry(registry, skillName) {
-  delete registry.skills[skillName];
+export async function removeSkillFromRegistry(registry, skillName, key = 'skills') {
+  if (registry[key]) delete registry[key][skillName];
   return registry;
 }
 
@@ -82,6 +93,16 @@ export async function generateReadme(registry, repoUrl) {
 |-------|---------|--------|-----------|------|-------------|
 ${rows.join('\n')}`
     : '_No skills shared yet. Run `skillsync push <skill-name>` to share your first skill._';
+
+  const agentEntries = Object.values(registry.agents || {}).sort((a, b) => a.name.localeCompare(b.name));
+  const agentRows = agentEntries.map(a => {
+    const desc = a.description.split('\n')[0].trim().slice(0, 80);
+    const tools = a.tools ? a.tools.join(', ') : 'all (inherits)';
+    return `| ${a.name} | ${a.skillVersion} | ${a.pushedBy} | ${a.date} | ${tools} | ${desc} |`;
+  });
+  const agentSection = agentEntries.length > 0
+    ? `\n## Subagents (${agentEntries.length})\n\n| Subagent | Version | Pushed By | Date | Tools | Description |\n|----------|---------|-----------|------|-------|-------------|\n${agentRows.join('\n')}\n`
+    : '';
 
   const members = Object.values(registry.members || {}).sort((a, b) => b.skillsPushed - a.skillsPushed);
   const memberCount = members.length;
@@ -110,7 +131,7 @@ ${memberTable}
 ## Skills (${count})
 
 ${table}
-
+${agentSection}
 ## Usage
 
 \`\`\`bash

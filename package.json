@@ -1,7 +1,7 @@
 {
   "name": "skillsync-team",
-  "version": "3.1.3",
-  "description": "Git-native skill sharing for Claude Code teams. Semantic search, archive lifecycle, interactive picker, auto version bump, tab completion (bash/zsh/fish).",
+  "version": "3.2.0",
+  "description": "Git-native skill and subagent sharing for Claude Code teams. Read-only CI mode, repo tool policy, semantic search, archive lifecycle, interactive picker, auto version bump, tab completion.",
   "type": "module",
   "bin": {
     "skillsync": "./bin/skillsync.js"
@@ -21,6 +21,8 @@
     "sync",
     "cli",
     "git",
+    "subagents",
+    "ci",
     "claudeception"
   ],
   "author": "Omar Nassar",

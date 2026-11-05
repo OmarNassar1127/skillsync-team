@@ -1,16 +1,8 @@
-import { join } from 'node:path';
 import fs from 'fs-extra';
 import chalk from 'chalk';
-import { SKILLS_DIR, REPO_SKILLS_DIR } from '../lib/paths.js';
 import { readConfig, updateConfig } from '../lib/config.js';
-import {
-  parseSkillMetadata,
-  computeChecksum,
-  listLocalSkills,
-  archiveSkill,
-  getSkillTimestamps,
-  effectiveSortTime,
-} from '../lib/skills.js';
+import { effectiveSortTime } from '../lib/skills.js';
+import { parseSelector, section, listLocalItems, nounFor } from '../lib/items.js';
 import { pullLatest, commitAndPush } from '../lib/git.js';
 import {
   readRegistry,
@@ -22,15 +14,14 @@ import { log, spinner } from '../lib/logger.js';
 import { pickSkillsToArchive } from '../lib/picker.js';
 
 async function gatherArchiveCandidates(registry) {
-  const local = await listLocalSkills();
   const rows = [];
-  for (const s of local) {
-    const ts = await getSkillTimestamps(s.path);
+  for (const s of await listLocalItems()) {
+    const ts = await s.kind.timestamps(s.path);
     rows.push({
-      name: s.name,
+      name: s.id,
       path: s.path,
       version: s.metadata.version,
-      shared: !!registry.skills[s.name],
+      shared: !!section(registry, s.kind)[s.name],
       bornAt: ts.bornAt,
       newestMtime: ts.newestMtime,
     });
@@ -74,50 +65,52 @@ export async function archive(skillNameArg, options) {
 
   if (skillNames.length === 0) return;
 
-  log.header(`Archiving ${skillNames.length} skill${skillNames.length === 1 ? '' : 's'}`);
+  log.header(`Archiving ${skillNames.length} ${nounFor(skillNames)}`);
 
   const archivedFromRepo = [];
   const archiveResults = [];
   const failures = [];
 
-  for (const name of skillNames) {
+  for (const id of skillNames) {
+    const { kind, name } = parseSelector(id);
     try {
-      const skillDir = join(SKILLS_DIR, name);
-      if (!await fs.pathExists(skillDir)) {
-        log.error(`  × ${name} — not found locally`);
+      kind.validateName(name);
+      const itemPath = kind.localPath(name);
+      if (!await fs.pathExists(itemPath)) {
+        log.error(`  × ${id} — not found locally`);
         continue;
       }
 
-      const metadata = parseSkillMetadata(skillDir);
-      const checksum = await computeChecksum(skillDir);
-      const wasShared = !!registry.skills[name];
+      const metadata = kind.metadata(itemPath);
+      const checksum = await kind.checksum(itemPath);
+      const wasShared = !!section(registry, kind)[name];
 
       // 1. Move local files to archive FIRST. If this fails, nothing else has been touched.
-      const result = await archiveSkill(name, {
+      const result = await kind.archive(name, {
         reason: options.reason,
         archivedBy: config.author,
         version: metadata.version,
         checksum,
         wasShared,
       });
-      archiveResults.push({ name, ...result });
+      archiveResults.push({ name: id, ...result });
 
-      // 2. Now mutate registry / delete repo dir. The local copy is safely in archive.
+      // 2. Now mutate registry / delete repo copy. The local copy is safely in archive.
       if (wasShared) {
-        const repoDir = join(REPO_SKILLS_DIR, name);
-        if (await fs.pathExists(repoDir)) {
-          await fs.remove(repoDir);
+        const repoPath = kind.repoPath(name);
+        if (await fs.pathExists(repoPath)) {
+          await fs.remove(repoPath);
         }
-        await removeSkillFromRegistry(registry, name);
-        archivedFromRepo.push(name);
+        await removeSkillFromRegistry(registry, name, kind.registryKey);
+        archivedFromRepo.push(id);
       }
 
       log.plain(
-        `  ${chalk.yellow('▽')} ${chalk.cyan(name)} ${chalk.dim(`v${metadata.version}`)} ${chalk.dim(wasShared ? '(removed from shared repo)' : '(local-only)')}`
+        `  ${chalk.yellow('▽')} ${chalk.cyan(id)} ${chalk.dim(`v${metadata.version}`)} ${chalk.dim(wasShared ? '(removed from shared repo)' : '(local-only)')}`
       );
     } catch (err) {
-      failures.push({ name, err });
-      log.error(`  × ${name} — ${err.message}`);
+      failures.push({ name: id, err });
+      log.error(`  × ${id} — ${err.message}`);
     }
   }
 
@@ -144,9 +137,10 @@ export async function archive(skillNameArg, options) {
 
   log.newline();
   if (archiveResults.length > 0) {
-    log.success(
-      `Archived ${archiveResults.length} skill${archiveResults.length === 1 ? '' : 's'} to ~/.skillsync/archive/.`
-    );
+    const ids = archiveResults.map(r => r.name);
+    const where = ids.every(i => !i.startsWith('agent:')) ? '~/.skillsync/archive/'
+      : ids.every(i => i.startsWith('agent:')) ? '~/.skillsync/archive-agents/' : '~/.skillsync/archive*/';
+    log.success(`Archived ${archiveResults.length} ${nounFor(ids)} to ${where}.`);
     log.dim('Restore with: skillsync unarchive [name]');
   }
   if (failures.length > 0) {

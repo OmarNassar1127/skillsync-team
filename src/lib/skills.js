@@ -1,28 +1,12 @@
 import fs from 'fs-extra';
 import { join, relative } from 'node:path';
 import { createHash } from 'node:crypto';
-import matter from 'gray-matter';
-import semver from 'semver';
+import { parseFrontmatter, bumpFileVersion, versionWarning } from './frontmatter.js';
 import { SKILLS_DIR, ARCHIVE_DIR } from './paths.js';
 
 const ARCHIVE_META = '.archive-meta.json';
 
 const EXCLUDE_PATTERNS = ['.git', '.DS_Store', 'node_modules'];
-
-// gray-matter ships a `javascript` engine that runs eval() on `---js` frontmatter.
-// Skills come from a shared repo we treat as untrusted, so disable it: only YAML/JSON
-// frontmatter is allowed. The `js` tag aliases to `javascript`, so one override covers both.
-const SAFE_MATTER_OPTIONS = {
-  engines: {
-    javascript: () => {
-      throw new Error('JavaScript front matter is not allowed.');
-    },
-  },
-};
-
-function parseFrontmatter(raw) {
-  return matter(raw, SAFE_MATTER_OPTIONS);
-}
 
 function shouldExclude(name) {
   return EXCLUDE_PATTERNS.includes(name);
@@ -145,7 +129,7 @@ async function walkDir(dir) {
 // that SkillSync treats as untrusted; a symlink (e.g. `leaked.txt -> ~/.ssh/id_rsa`)
 // would otherwise have its target's content copied across the trust boundary —
 // into ~/.claude/skills on pull, or into the shared repo on push. Fail closed.
-async function assertNoSymlinks(dir) {
+export async function assertNoSymlinks(dir) {
   let entries;
   try {
     entries = await fs.readdir(dir, { withFileTypes: true });
@@ -264,37 +248,10 @@ export function validateSkillForPush(skillDir) {
     warnings.push(`Frontmatter "name: ${data.name}" doesn't match directory name "${dirName}".`);
   }
 
-  if (data.version) {
-    const versionStr = String(data.version);
-    const coerced = semver.valid(versionStr) || (semver.coerce(versionStr) || {}).version;
-    if (!coerced) {
-      warnings.push(`"version: ${versionStr}" is not a valid semver. Auto-bump may behave oddly.`);
-    }
-  }
+  const vWarn = versionWarning(data.version);
+  if (vWarn) warnings.push(vWarn);
 
   return { errors, warnings };
-}
-
-function setOrAppendKey(lines, key, newValue) {
-  const keyRegex = new RegExp(`^(\\s*${key}:\\s*)(['"]?)([^'"\\n]*?)\\2(\\s*)$`);
-  for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(keyRegex);
-    if (m) {
-      lines[i] = `${m[1]}${m[2]}${newValue}${m[2]}${m[4]}`;
-      return { found: true, lines };
-    }
-  }
-  lines.push(`${key}: ${newValue}`);
-  return { found: false, lines };
-}
-
-function readKey(lines, key) {
-  const keyRegex = new RegExp(`^\\s*${key}:\\s*(['"]?)([^'"\\n]*?)\\1\\s*$`);
-  for (const line of lines) {
-    const m = line.match(keyRegex);
-    if (m) return m[2].trim();
-  }
-  return null;
 }
 
 export function bumpSkillVersion(skillDir, level = 'patch', { updateDate = true } = {}) {
@@ -302,51 +259,7 @@ export function bumpSkillVersion(skillDir, level = 'patch', { updateDate = true 
   if (!skillFile) {
     throw new Error(`No SKILL.md found in ${skillDir}`);
   }
-
-  const raw = fs.readFileSync(skillFile.path, 'utf8');
-  const fmMatch = raw.match(/^(---\r?\n)([\s\S]*?)(\r?\n---\r?\n?)/);
-
-  const today = new Date().toISOString().slice(0, 10);
-
-  if (!fmMatch) {
-    const newVersion = '0.0.1';
-    const dateLine = updateDate ? `\ndate: ${today}` : '';
-    const fm = `---\nversion: ${newVersion}${dateLine}\n---\n\n`;
-    fs.writeFileSync(skillFile.path, fm + raw);
-    return { oldVersion: null, newVersion };
-  }
-
-  const fmHeader = fmMatch[1];
-  const fmBody = fmMatch[2];
-  const fmFooter = fmMatch[3];
-  const body = raw.slice(fmMatch[0].length);
-
-  const lines = fmBody.split('\n');
-  const currentVersion = readKey(lines, 'version');
-
-  let newVersion;
-  if (currentVersion) {
-    const coerced = semver.valid(currentVersion) || (semver.coerce(currentVersion) || {}).version;
-    if (!coerced) {
-      newVersion = '0.0.1';
-    } else if (level === 'none') {
-      newVersion = coerced;
-    } else {
-      newVersion = semver.inc(coerced, level);
-    }
-  } else {
-    newVersion = level === 'none' ? '0.0.1' : '0.0.1';
-  }
-
-  setOrAppendKey(lines, 'version', newVersion);
-  if (updateDate) {
-    setOrAppendKey(lines, 'date', today);
-  }
-
-  const newFm = fmHeader + lines.join('\n') + fmFooter;
-  fs.writeFileSync(skillFile.path, newFm + body);
-
-  return { oldVersion: currentVersion, newVersion };
+  return bumpFileVersion(skillFile.path, level, { updateDate });
 }
 
 export async function getSkillTimestamps(skillDir) {

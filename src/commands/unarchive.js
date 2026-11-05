@@ -1,19 +1,32 @@
 import chalk from 'chalk';
-import { listArchivedSkills, unarchiveSkill } from '../lib/skills.js';
 import { log } from '../lib/logger.js';
 import { pickSkillsToUnarchive } from '../lib/picker.js';
+import { KINDS, parseSelector, nounFor } from '../lib/items.js';
+
+// Archived entries of both kinds. `entry` is the id shown to the user: the archive
+// folder name, prefixed with "agent:" for subagents.
+export async function listAllArchived() {
+  const all = [];
+  for (const kind of KINDS) {
+    for (const a of await kind.listArchived()) {
+      all.push({ ...a, kind, folder: a.entry, entry: kind.id(a.entry) });
+    }
+  }
+  return all;
+}
 
 async function resolveEntries(entryArg, options) {
-  const archived = await listArchivedSkills();
+  const archived = await listAllArchived();
 
   if (entryArg) {
-    const match = archived.find(a => a.entry === entryArg || a.meta?.name === entryArg);
+    const sel = parseSelector(entryArg);
+    const match = archived.find(a => a.kind === sel.kind && (a.folder === sel.name || a.meta?.name === sel.name));
     if (!match) {
-      log.error(`No archived skill matches "${entryArg}".`);
+      log.error(`No archived ${sel.kind.noun} matches "${entryArg}".`);
       log.dim('Run "skillsync archived" to see what is archived.');
       return [];
     }
-    return [match.entry];
+    return [match];
   }
 
   if (archived.length === 0) {
@@ -21,7 +34,7 @@ async function resolveEntries(entryArg, options) {
     return [];
   }
 
-  if (options.all) return archived.map(a => a.entry);
+  if (options.all) return archived;
 
   const rows = archived.map(a => ({
     entry: a.entry,
@@ -30,40 +43,39 @@ async function resolveEntries(entryArg, options) {
     lastVersion: a.meta?.lastVersion,
   }));
 
-  const selected = await pickSkillsToUnarchive(rows);
-  if (selected.length === 0) {
+  const selected = new Set(await pickSkillsToUnarchive(rows));
+  if (selected.size === 0) {
     log.info('Nothing selected. Aborted.');
   }
-  return selected;
+  return archived.filter(a => selected.has(a.entry));
 }
 
 export async function unarchive(entryArg, options) {
   const entries = await resolveEntries(entryArg, options);
   if (entries.length === 0) return;
 
-  log.header(`Unarchiving ${entries.length} skill${entries.length === 1 ? '' : 's'}`);
+  const ids = entries.map(e => e.entry);
+  log.header(`Unarchiving ${entries.length} ${nounFor(ids)}`);
 
   const successes = [];
   const failures = [];
 
-  for (const entry of entries) {
+  for (const e of entries) {
     try {
-      const result = await unarchiveSkill(entry);
+      const result = await e.kind.unarchive(e.folder);
       successes.push(result);
       log.plain(
-        `  ${chalk.green('△')} ${chalk.cyan(result.restoredName)} ${chalk.dim(`restored to ~/.claude/skills/`)}`
+        `  ${chalk.green('△')} ${chalk.cyan(e.kind.id(result.restoredName))} ${chalk.dim(`restored to ${e.kind.localLabel}`)}`
       );
     } catch (err) {
-      failures.push({ entry, err });
-      log.error(`  × ${entry} — ${err.message}`);
+      failures.push({ entry: e.entry, err });
+      log.error(`  × ${e.entry} — ${err.message}`);
     }
   }
 
   log.newline();
   if (successes.length > 0) {
-    log.success(
-      `Unarchived ${successes.length} skill${successes.length === 1 ? '' : 's'}.`
-    );
+    log.success(`Unarchived ${successes.length} ${nounFor(ids, successes.length)}.`);
     log.dim('To re-share with your team, run: skillsync push');
   }
   if (failures.length > 0) {

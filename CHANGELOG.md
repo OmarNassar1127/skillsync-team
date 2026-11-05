@@ -2,6 +2,34 @@
 
 All notable changes to `skillsync-team`.
 
+## [3.2.0] — 2026-11-05
+
+> **Subagents, read-only CI mode, repo policy, ignore.**
+
+### New: subagents
+
+`~/.claude/agents/<name>.md` files sync like skills. Address them as `agent:<name>` in `push`, `pull -s`, `list`, `status`, `diff`, `remove`, `archive`, `unarchive`, `search` and tab completion. `pull` gets skills and subagents. The shared repo stores them in `agents/<name>.md`, and `registry.json` has a new `agents` section with the same metadata as skills. `push` checks for frontmatter, `name` equal to the file name, and a non-empty `description`.
+
+`push` and `pull` refuse a subagent with `hooks`, `mcpServers`, or a `permissionMode` other than `default`/`plan`, because these run commands or skip permission prompts on every machine that pulls it. The repo policy can allow them with `allowFields`.
+
+### New: `skillsync pull --ci`
+
+Read-only and non-interactive. Config from `SKILLSYNC_REPO`, `SKILLSYNC_TOKEN` and `SKILLSYNC_ONLY`. Shallow fetch, `--ref <sha|tag>` for reproducible runs, `--into <dir>`. Prints the commit SHA and one line per item. Fails with a non-zero exit before it writes anything on an auth, network, missing-item, checksum or policy problem. The token goes to git as an HTTP header in environment variables and is redacted from all output. When `CI=true`, `push`, `remove`, `archive`, `unarchive`, `link`, `unlink`, `init` and `ignore` refuse to run.
+
+### New: `skillsync.policy.json`
+
+Optional, at the root of the shared repo: `{"agents": {"allowedTools": [], "deniedTools": [], "allowFields": []}}` with `*` wildcards. `push` refuses a subagent that breaks it and names the tool; `--force` does not bypass it. A subagent without `tools` inherits every tool, so it is refused when the policy limits tools. `pull` and `pull --ci` check the policy too.
+
+### New: `skillsync ignore`
+
+Same picker as `skillsync push`. Checked items are hidden from the push picker and from `push --all` on this machine. `--list`, `--remove <item>`, or pass names directly. Naming an item in `skillsync push <name>` still pushes it.
+
+### Changed
+
+- The auto-sync hook also copies subagents (never ones with `hooks`, `mcpServers` or `permissionMode`). Run `skillsync link` again to update an installed hook.
+- Bash completion handles the `:` in `agent:<name>`. Re-run `eval "$(skillsync completion bash)"`.
+- Skill commands are unchanged. A scripted run of every skill command gives the same output as 3.1.3.
+
 ## [3.1.3] — 2026-06-09
 
 > **Security.**

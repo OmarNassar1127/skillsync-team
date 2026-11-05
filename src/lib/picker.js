@@ -119,3 +119,36 @@ export async function pickSkillsToUnarchive(rows) {
 
   return runCheckbox('Select skills to unarchive (space to toggle, enter to confirm)', choices);
 }
+
+// Same rows as the push picker. Items already ignored start checked.
+// Returns null when the prompt is cancelled (Ctrl-C), so the caller keeps the list as is.
+export async function pickItemsToIgnore(rows) {
+  ensureInteractive('ignore');
+  const choices = rows.map(r => {
+    const tags = [];
+    if (r.status === 'changed') tags.push(chalk.yellow('local changes'));
+    else if (r.status === 'new') tags.push(chalk.green('new'));
+    else if (r.status === 'synced') tags.push(chalk.dim('in sync'));
+    if (r.ignored) tags.push(chalk.dim('ignored'));
+
+    const version = r.version ? chalk.dim(`v${r.version}`) : '';
+    const tagStr = tags.length > 0 ? `[${tags.join(' · ')}]` : '';
+    return {
+      name: `${r.name.padEnd(28)} ${version}  ${tagStr}`,
+      value: r.name,
+      checked: !!r.ignored,
+    };
+  });
+
+  try {
+    return await checkbox({
+      message: 'Select items to hide from skillsync push (space to toggle, enter to confirm)',
+      choices,
+      pageSize: 20,
+      loop: false,
+    });
+  } catch (err) {
+    if (err.name === 'ExitPromptError') return null;
+    throw err;
+  }
+}

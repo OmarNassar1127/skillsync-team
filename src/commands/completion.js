@@ -5,15 +5,24 @@ const BASH_SCRIPT = `# SkillSync bash completion
 # performs command-substitution expansion on candidate strings, which
 # would be a remote-code-execution sink if a skill name ever contained
 # \\$(...). We read line-by-line and prefix-match in pure bash instead.
+# bash splits words on ":" (COMP_WORDBREAKS), so "agent:rev" arrives as three words.
+# Rebuild the current word from COMP_LINE and strip the "agent:" part from replies.
 _skillsync_complete() {
-  local cur="\${COMP_WORDS[COMP_CWORD]}"
-  local response line
-  response=$(skillsync __complete "\${COMP_WORDS[@]:1:COMP_CWORD-1}" "$cur" 2>/dev/null) || return
+  local line="\${COMP_LINE:0:COMP_POINT}"
+  local cur="\${line##*[[:space:]]}"
+  local colon_prefix=""
+  [[ "$cur" == *:* ]] && colon_prefix="\${cur%"\${cur##*:}"}"
+  local response
+  if [[ $COMP_CWORD -le 1 ]]; then
+    response=$(skillsync __complete "$cur" 2>/dev/null) || return
+  else
+    response=$(skillsync __complete "\${COMP_WORDS[1]}" "$cur" 2>/dev/null) || return
+  fi
   COMPREPLY=()
   while IFS= read -r line; do
     [[ -z "$line" ]] && continue
     if [[ "$line" == "$cur"* ]]; then
-      COMPREPLY+=("$line")
+      COMPREPLY+=("\${line#"$colon_prefix"}")
     fi
   done <<< "$response"
 }

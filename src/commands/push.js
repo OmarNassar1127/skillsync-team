@@ -2,7 +2,9 @@ import fs from 'fs-extra';
 import chalk from 'chalk';
 import { readConfig, updateConfig } from '../lib/config.js';
 import { effectiveSortTime } from '../lib/skills.js';
-import { pullLatest, commitAndPush } from '../lib/git.js';
+import { pullLatest, commitAndPush, pushIfAhead, commitToBranchAndPush, remoteUrl } from '../lib/git.js';
+import { spawnSync } from 'node:child_process';
+import { REPO_DIR } from '../lib/paths.js';
 import {
   readRegistry,
   writeRegistry,
@@ -14,7 +16,6 @@ import {
 import { SkillSyncError } from '../lib/errors.js';
 import { log, spinner } from '../lib/logger.js';
 import { pickSkillsToPush } from '../lib/picker.js';
-import { embedText } from '../lib/semantic.js';
 import { readPolicy } from '../lib/policy.js';
 import { parseSelector, section, notFound, nounFor, listLocalItems } from '../lib/items.js';
 import { ignoredSet } from './ignore.js';
@@ -178,6 +179,27 @@ function isInteractive() {
   return process.stdin.isTTY && process.stdout.isTTY;
 }
 
+const slug = (t) => String(t).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'x';
+
+// `push --pr`: the change goes to a branch and a pull request instead of the default branch.
+async function openPullRequest(commitMsg, config, names) {
+  const branch = `skillsync/${slug(config.author)}/${slug(names.join('-'))}-${Date.now().toString(36)}`;
+  const s = spinner(`Pushing branch ${branch}...`);
+  await commitToBranchAndPush(branch, commitMsg);
+  s.succeed(`Pushed branch ${branch}`);
+
+  const body = `Opened by \`skillsync push --pr\`.\n\nItems: ${names.join(', ')}`;
+  const gh = spawnSync('gh', ['pr', 'create', '--head', branch, '--title', commitMsg, '--body', body], { cwd: REPO_DIR, encoding: 'utf8' });
+  if (gh.status === 0) {
+    log.success(`Pull request opened: ${gh.stdout.trim()}`);
+  } else {
+    const m = (await remoteUrl()).match(/github\.com[:/]([^/]+)\/([^/]+?)(\.git)?$/);
+    log.success('Branch pushed. Open the pull request:');
+    log.plain(m ? `  https://github.com/${m[1]}/${m[2]}/compare/${branch}?expand=1` : `  branch ${branch} on ${await remoteUrl()}`);
+  }
+  log.dim('Teammates get it with skillsync pull once the pull request is merged.');
+}
+
 async function pushOne(id, options, registry, config, bumpLevel, cache) {
   const { kind, name } = parseSelector(id);
   kind.validateName(name);
@@ -247,18 +269,7 @@ async function pushOne(id, options, registry, config, bumpLevel, cache) {
   const files = await kind.files(itemPath);
   await kind.copyToRepo(name);
 
-  // Compute semantic embedding for skill discovery (skillsync search). Best-effort:
-  // model download/load failures fall back to no embedding rather than blocking the push.
-  let descriptionEmbedding = null;
-  if (metadata.description) {
-    try {
-      descriptionEmbedding = await embedText(`${metadata.name}: ${metadata.description}`);
-    } catch {
-      // Silently skip — embeddings are lazy-generated on first search anyway.
-    }
-  }
-
-  await addItemToRegistry(registry, kind.registryKey, name, metadata, config.author, files, checksum, descriptionEmbedding);
+  await addItemToRegistry(registry, kind.registryKey, name, metadata, config.author, files, checksum);
   registerMember(registry, config.author);
   incrementMemberPush(registry, config.author);
 
@@ -294,10 +305,16 @@ async function resolveSkillNames(skillNameArg, options, config, registry) {
   };
 
   if (options.all) {
-    return visible
+    // --all only updates items the team already has. Never-shared items need --new,
+    // so a private skill is not published by accident.
+    const pending = visible
       .filter(c => options.force || !c.excluded)
-      .filter(c => c.status !== 'synced')
-      .map(c => c.name);
+      .filter(c => c.status !== 'synced');
+    const fresh = pending.filter(c => c.status === 'new');
+    if (fresh.length > 0 && !options.new) {
+      log.dim(`${fresh.length} never-shared item(s) left out: ${fresh.map(c => c.name).join(', ')}. Add --new to publish them.`);
+    }
+    return pending.filter(c => options.new || c.status !== 'new').map(c => c.name);
   }
 
   const pushable = visible.filter(c => c.status !== 'synced');
@@ -333,6 +350,7 @@ export async function push(skillNameArg, options) {
   const skillNames = await resolveSkillNames(skillNameArg, options, config, registry);
 
   if (skillNames.length === 0) {
+    if (await pushIfAhead()) log.success('Pushed commits left over from an earlier failed push.');
     return;
   }
 
@@ -380,6 +398,7 @@ export async function push(skillNameArg, options) {
   const changed = results.filter(r => r.status !== 'unchanged' && r.status !== 'skipped');
   if (changed.length === 0) {
     await recordBases(results.filter(r => r.status === 'unchanged').map(r => r.skillName));
+    if (await pushIfAhead()) log.success('Pushed commits left over from an earlier failed push.');
     if (failures.length === 0) {
       log.success(`Nothing to push — all selected ${nounFor(skillNames, 2)} already up to date.`);
     } else {
@@ -401,6 +420,11 @@ export async function push(skillNameArg, options) {
   const action = changed.length === 1 ? (changed[0].status === 'created' ? 'push' : 'update') : 'sync';
   const versions = changed.length === 1 ? ` (v${changed[0].version})` : '';
   const commitMsg = options.message || `${action}: ${summary}${versions} by ${config.author}`;
+
+  if (options.pr) {
+    await openPullRequest(commitMsg, config, names);
+    return;
+  }
 
   const sPush = spinner('Pushing to remote...');
   const result = await commitAndPush(commitMsg);

@@ -193,6 +193,9 @@ export async function copySkillFromRepo(skillName, repoSkillsDir, skillsDir) {
   const dest = join(skillsDir, skillName);
 
   await assertNoSymlinks(src);
+  // Replace, not overlay: a file deleted upstream must disappear locally too.
+  // Callers back up a locally changed skill before this.
+  await fs.remove(dest);
   await fs.ensureDir(dest);
   await fs.copy(src, dest, {
     overwrite: true,

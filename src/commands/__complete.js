@@ -5,6 +5,7 @@ const SUBCOMMANDS = [
   'init', 'push', 'pull', 'list', 'status', 'team',
   'link', 'unlink', 'remove', 'diff', 'update',
   'archive', 'unarchive', 'archived', 'completion', 'search', 'version', 'ignore',
+  'subscribe', 'log', 'rollback',
 ];
 
 const SHELLS = ['bash', 'zsh', 'fish'];
@@ -91,6 +92,9 @@ export async function complete(args) {
       print([...(await localSkillNames()), ...(await localAgentNames())], partial);
       return;
     case 'remove':
+    case 'subscribe':
+    case 'log':
+    case 'rollback':
       print(await remoteSkillNames(), partial);
       return;
     case 'unarchive':

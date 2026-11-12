@@ -1,7 +1,7 @@
 import simpleGit from 'simple-git';
 import fs from 'fs-extra';
 import { REPO_DIR } from './paths.js';
-import { GitAuthError, MergeConflictError, RepoNotFoundError } from './errors.js';
+import { GitAuthError, MergeConflictError, RepoNotFoundError, SkillSyncError } from './errors.js';
 
 let git;
 
@@ -72,13 +72,68 @@ export async function commitAndPush(message) {
   await g.add('-A');
   const status = await g.status();
 
-  if (status.isClean()) {
+  if (!status.isClean()) {
+    await g.commit(message);
+  } else if (!(status.ahead > 0)) {
     return { pushed: false, reason: 'nothing to commit' };
   }
 
-  await g.commit(message);
-  await g.push();
+  await pushWithRetry(g);
   return { pushed: true };
+}
+
+// `push --pr`: commit onto a new branch, push it, then put the clone back on the
+// default branch exactly as the remote has it. Returns the branch name.
+export async function commitToBranchAndPush(branch, message) {
+  const g = getGit();
+  const original = (await g.revparse(['--abbrev-ref', 'HEAD'])).trim();
+  const upstream = (await g.raw(['rev-parse', '--abbrev-ref', '@{u}']).catch(() => '')).trim();
+  await g.checkoutLocalBranch(branch);
+  try {
+    await g.add('-A');
+    await g.commit(message);
+    await g.push(['-u', 'origin', branch]);
+  } finally {
+    await g.checkout(original);
+    if (upstream) await g.raw(['reset', '--hard', upstream]);
+  }
+  return branch;
+}
+
+export async function remoteUrl() {
+  return (await getGit().raw(['remote', 'get-url', 'origin']).catch(() => '')).trim();
+}
+
+// Push commits left behind by an earlier failed push (e.g. after a lost race).
+export async function pushIfAhead() {
+  const g = getGit();
+  const status = await g.status();
+  if (!(status.ahead > 0)) return false;
+  await pushWithRetry(g);
+  return true;
+}
+
+// A teammate pushed first: replay our commit on top of theirs and retry. Our side wins
+// a textual clash, which in practice is registry.json's lastUpdated line.
+async function pushWithRetry(g) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await g.push();
+      return;
+    } catch (err) {
+      const msg = err.message || '';
+      if (attempt >= 2 || !/rejected|non-fast-forward|fetch first/i.test(msg)) throw err;
+      try {
+        await g.raw(['pull', '--rebase', '-X', 'theirs']);
+      } catch (rebaseErr) {
+        await g.raw(['rebase', '--abort']).catch(() => {});
+        throw new SkillSyncError(
+          'Push was rejected and your commit could not be replayed on top of the remote.',
+          `Resolve it in ~/.skillsync/repo (git status), then run the command again. Git said: ${rebaseErr.message.split('\n')[0]}`
+        );
+      }
+    }
+  }
 }
 
 export async function getStatus() {

@@ -40,6 +40,16 @@ function readKey(lines, key) {
   return null;
 }
 
+// Set the `version:` key in a markdown file's frontmatter (no-op without frontmatter).
+export function setFileVersion(filePath, version) {
+  const raw = fs.readFileSync(filePath, 'utf8');
+  const m = raw.match(/^(---\r?\n)([\s\S]*?)(\r?\n---\r?\n?)/);
+  if (!m) return;
+  const lines = m[2].split('\n');
+  setOrAppendKey(lines, 'version', version);
+  fs.writeFileSync(filePath, m[1] + lines.join('\n') + m[3] + raw.slice(m[0].length));
+}
+
 // Bump the `version:` key (and set `date:`) in the frontmatter of one markdown file.
 export function bumpFileVersion(filePath, level = 'patch', { updateDate = true } = {}) {
   const raw = fs.readFileSync(filePath, 'utf8');

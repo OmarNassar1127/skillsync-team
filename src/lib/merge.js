@@ -16,7 +16,7 @@ import { parseFrontmatter } from './frontmatter.js';
 export const CONFLICT_RE = /^(<{7} yours|>{7} theirs)/m;
 
 // Repo-relative path of an item: "skills/<name>" or "agents/<name>.md".
-function relPath(kind, name) {
+export function relPath(kind, name) {
   return kind.repoPath(name, '').replace(/^\//, '');
 }
 
@@ -33,7 +33,7 @@ export async function snapshotDisk(kind, path) {
 }
 
 // { relativeFile: Buffer } for an item at a repo commit.
-async function snapshotAt(sha, kind, name) {
+export async function snapshotAt(sha, kind, name) {
   const g = getGit();
   const rel = relPath(kind, name);
   const out = {};
@@ -53,7 +53,7 @@ export function sameSnapshot(a, b) {
   return ka.length === Object.keys(b).length && ka.every(k => b[k] && a[k].equals(b[k]));
 }
 
-function versionOf(snapshot, kind) {
+export function versionOf(snapshot, kind) {
   const main = kind.kind === 'agent'
     ? Object.values(snapshot)[0]
     : snapshot[Object.keys(snapshot).find(k => k.toLowerCase() === 'skill.md')];

@@ -9,6 +9,7 @@ import { pickSkillsToPull } from '../lib/picker.js';
 import { readPolicy } from '../lib/policy.js';
 import { KINDS, section, nounFor, parseSelector } from '../lib/items.js';
 import { recordBases } from '../lib/merge.js';
+import { unsubscribedSet } from './subscribe.js';
 
 function isInteractive() {
   return process.stdin.isTTY && process.stdout.isTTY;
@@ -16,7 +17,7 @@ function isInteractive() {
 
 // A subagent from the shared repo is installed only if it passes validation and the
 // repo policy. This also catches agents committed by hand, bypassing `skillsync push`.
-async function agentRefusal(kind, repoPath, policyState) {
+export async function agentRefusal(kind, repoPath, policyState) {
   if (kind.kind !== 'agent') return null;
   if (policyState.error) return `repo policy unreadable: ${policyState.error}`;
   const { errors } = kind.validate(repoPath, policyState.policy);
@@ -67,9 +68,12 @@ export async function pull(options) {
   const newRows = [];
   const updatedRows = [];
   const unchangedSkills = [];
+  const unsubscribed = unsubscribedSet(config);
+  let skippedUnsubscribed = 0;
 
   for (const { kind, name, id } of remote) {
     if (wanted && wanted !== id) continue;
+    if (!wanted && unsubscribed.has(id)) { skippedUnsubscribed++; continue; }
 
     const entry = section(registry, kind)[name];
     const localPath = kind.localPath(name);
@@ -104,6 +108,10 @@ export async function pull(options) {
   const candidateRows = [...newRows, ...updatedRows].sort(
     (a, b) => effectiveSortTime(b) - effectiveSortTime(a)
   );
+
+  if (skippedUnsubscribed > 0) {
+    log.dim(`${skippedUnsubscribed} unsubscribed item(s) skipped (manage with: skillsync subscribe)`);
+  }
 
   if (candidateRows.length === 0) {
     await updateConfig({ lastPull: new Date().toISOString() });

@@ -3,13 +3,8 @@ import chalk from 'chalk';
 import { readConfig, updateConfig } from '../lib/config.js';
 import { effectiveSortTime } from '../lib/skills.js';
 import { parseSelector, section, listLocalItems, nounFor } from '../lib/items.js';
-import { pullLatest, commitAndPush } from '../lib/git.js';
-import {
-  readRegistry,
-  writeRegistry,
-  removeSkillFromRegistry,
-  generateReadme,
-} from '../lib/registry.js';
+import { pullLatest } from '../lib/git.js';
+import { readRegistry } from '../lib/registry.js';
 import { log, spinner } from '../lib/logger.js';
 import { pickSkillsToArchive } from '../lib/picker.js';
 
@@ -67,7 +62,7 @@ export async function archive(skillNameArg, options) {
 
   log.header(`Archiving ${skillNames.length} ${nounFor(skillNames)}`);
 
-  const archivedFromRepo = [];
+  const unsubscribe = [];
   const archiveResults = [];
   const failures = [];
 
@@ -95,18 +90,12 @@ export async function archive(skillNameArg, options) {
       });
       archiveResults.push({ name: id, ...result });
 
-      // 2. Now mutate registry / delete repo copy. The local copy is safely in archive.
-      if (wasShared) {
-        const repoPath = kind.repoPath(name);
-        if (await fs.pathExists(repoPath)) {
-          await fs.remove(repoPath);
-        }
-        await removeSkillFromRegistry(registry, name, kind.registryKey);
-        archivedFromRepo.push(id);
-      }
+      // 2. Archive is local: the team keeps the shared copy (use `skillsync remove` for
+      //    that). Unsubscribe so pull and the hook do not reinstall it here.
+      if (wasShared) unsubscribe.push(id);
 
       log.plain(
-        `  ${chalk.yellow('▽')} ${chalk.cyan(id)} ${chalk.dim(`v${metadata.version}`)} ${chalk.dim(wasShared ? '(removed from shared repo)' : '(local-only)')}`
+        `  ${chalk.yellow('▽')} ${chalk.cyan(id)} ${chalk.dim(`v${metadata.version}`)} ${chalk.dim(wasShared ? '(still shared; unsubscribed here)' : '(local-only)')}`
       );
     } catch (err) {
       failures.push({ name: id, err });
@@ -114,26 +103,13 @@ export async function archive(skillNameArg, options) {
     }
   }
 
-  if (archivedFromRepo.length > 0) {
-    await writeRegistry(registry);
-    await generateReadme(registry, config.repoUrl);
-
-    const summary = archivedFromRepo.length <= 3
-      ? archivedFromRepo.join(', ')
-      : `${archivedFromRepo.slice(0, 2).join(', ')} and ${archivedFromRepo.length - 2} more`;
-    const reasonSuffix = options.reason ? ` — ${options.reason}` : '';
-    const commitMsg = options.message || `archive: ${summary}${reasonSuffix} by ${config.author}`;
-
-    const sPush = spinner('Pushing to remote...');
-    const result = await commitAndPush(commitMsg);
-    if (result.pushed) {
-      sPush.succeed(`Pushed: ${commitMsg}`);
-    } else {
-      sPush.succeed('Nothing to push');
-    }
+  if (unsubscribe.length > 0) {
+    const current = await readConfig();
+    const off = new Set([...(current.unsubscribed || []), ...unsubscribe]);
+    await updateConfig({ unsubscribed: [...off].sort() });
+    log.dim(`Still in the shared repo: ${unsubscribe.join(', ')}. Remove it for everyone with: skillsync remove <name>`);
   }
 
-  await updateConfig({ lastPush: new Date().toISOString() });
 
   log.newline();
   if (archiveResults.length > 0) {

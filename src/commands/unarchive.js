@@ -1,5 +1,6 @@
 import chalk from 'chalk';
 import { log } from '../lib/logger.js';
+import { readConfig, updateConfig } from '../lib/config.js';
 import { pickSkillsToUnarchive } from '../lib/picker.js';
 import { KINDS, parseSelector, nounFor } from '../lib/items.js';
 
@@ -63,7 +64,7 @@ export async function unarchive(entryArg, options) {
   for (const e of entries) {
     try {
       const result = await e.kind.unarchive(e.folder);
-      successes.push(result);
+      successes.push({ ...result, id: e.kind.id(result.restoredName) });
       log.plain(
         `  ${chalk.green('△')} ${chalk.cyan(e.kind.id(result.restoredName))} ${chalk.dim(`restored to ${e.kind.localLabel}`)}`
       );
@@ -76,6 +77,10 @@ export async function unarchive(entryArg, options) {
   log.newline();
   if (successes.length > 0) {
     log.success(`Unarchived ${successes.length} ${nounFor(ids, successes.length)}.`);
+    const restored = successes.map(r => r.id);
+    const config = await readConfig();
+    const off = new Set(config.unsubscribed || []);
+    if (restored.some(id => off.delete(id))) await updateConfig({ unsubscribed: [...off].sort() });
     log.dim('To re-share with your team, run: skillsync push');
   }
   if (failures.length > 0) {

@@ -19,11 +19,11 @@ const pkg = JSON.parse(readFileSync(join(__dirname, '..', 'package.json'), 'utf8
 
 const program = new Command();
 
-const SKIP_UPDATE_BANNER = new Set(['update', 'completion', 'version']);
+const SKIP_UPDATE_BANNER = new Set(['update', 'completion', 'version', 'hook-pull']);
 
 // Commands that write to the shared repo or install things on this machine.
 // CI mode is read-only: these refuse with a non-zero exit.
-const WRITE_COMMANDS = new Set(['init', 'push', 'remove', 'archive', 'unarchive', 'link', 'unlink', 'ignore']);
+const WRITE_COMMANDS = new Set(['init', 'push', 'remove', 'archive', 'unarchive', 'link', 'unlink', 'ignore', 'subscribe', 'rollback', 'hook-pull']);
 
 const ciEnv = isCiEnv();
 // In CI, never let an error print a token, even an unexpected one.
@@ -42,6 +42,12 @@ function wrapAction(fn, commandName) {
           `skillsync ${commandName} is disabled in CI mode (CI=true). CI is read-only.`,
           'Use: skillsync pull --ci'
         );
+      }
+      if (!ciEnv) {
+        // An installed hook from an older version is upgraded in place (pre-3.3 hooks
+        // overwrote local edits).
+        const { refreshHook } = await import('./lib/hooks.js');
+        await refreshHook().catch(() => {});
       }
       await fn(...args);
       const info = await Promise.race([
@@ -83,11 +89,13 @@ program
 program
   .command('push')
   .argument('[skill-name]', 'Skill to push, or agent:<name> for a subagent (omit for interactive picker)')
-  .option('-a, --all', 'Push all changed skills, no picker')
+  .option('-a, --all', 'Push every changed item the team already has, no picker')
+  .option('--new', 'With --all: also publish items that were never shared')
   .option('-f, --force', 'Push even if skill is in exclude list')
   .option('-m, --message <msg>', 'Custom commit message')
   .option('-b, --bump <level>', 'Auto-bump level when content changed: patch | minor | major | none', 'patch')
   .option('--overwrite', "Replace a teammate's newer version without merging")
+  .option('--pr', 'Push to a new branch and open a pull request instead of pushing to the default branch')
   .description('Push local skill(s) to the shared repository')
   .action(wrapAction(async (skillName, options) => {
     const { push } = await import('./commands/push.js');
@@ -193,8 +201,7 @@ program
   .argument('[skill-name]', 'Skill (or agent:<name>) to archive (omit for picker)')
   .option('-a, --all', 'Archive every local skill, no picker')
   .option('-r, --reason <msg>', 'Reason for archiving (stored in metadata)')
-  .option('-m, --message <msg>', 'Custom commit message')
-  .description('Archive skill(s) — remove from shared repo + deactivate local copy (preserved in archive)')
+  .description('Archive skill(s) on this machine (preserved in ~/.skillsync/archive); the team keeps the shared copy')
   .action(wrapAction(async (skillName, options) => {
     const { archive } = await import('./commands/archive.js');
     await archive(skillName, options);
@@ -222,7 +229,7 @@ program
   .command('search')
   .argument('[query]', 'Search query (omit for interactive search bar)')
   .option('-n, --limit <n>', 'Max results in batch mode (default 8)', (v) => parseInt(v, 10))
-  .description('Semantic search across all known skills (offline, local model)')
+  .description('Search shared and local skills, then push, pull or diff the one you pick')
   .action(wrapAction(async (query, options) => {
     const { searchCmd } = await import('./commands/search.js');
     await searchCmd(query, options);
@@ -238,6 +245,44 @@ program
     const { ignore } = await import('./commands/ignore.js');
     await ignore(items, options);
   }, 'ignore'));
+
+program
+  .command('subscribe')
+  .argument('[items...]', 'Items to subscribe to; omit for the picker')
+  .option('-r, --remove', 'Unsubscribe from the named items')
+  .option('-l, --list', 'Show what you are unsubscribed from')
+  .description('Choose which shared items pull and the auto-sync hook install on this machine')
+  .action(wrapAction(async (items, options) => {
+    const { subscribe } = await import('./commands/subscribe.js');
+    await subscribe(items, options);
+  }, 'subscribe'));
+
+program
+  .command('log')
+  .argument('<item>', 'Skill name, or agent:<name>')
+  .description('Show the version history of a shared item')
+  .action(wrapAction(async (item) => {
+    const { logCmd } = await import('./commands/history.js');
+    await logCmd(item);
+  }, 'log'));
+
+program
+  .command('rollback')
+  .argument('<item>', 'Skill name, or agent:<name>')
+  .argument('[ref]', 'Version (1.2.0) or commit; default: the previous version')
+  .description('Restore an older version of a shared item into your local copy')
+  .action(wrapAction(async (item, ref) => {
+    const { rollback } = await import('./commands/history.js');
+    await rollback(item, ref);
+  }, 'rollback'));
+
+program
+  .command('hook-pull', { hidden: true })
+  .description('Used by the auto-sync hook')
+  .action(wrapAction(async () => {
+    const { hookPull } = await import('./commands/hook-pull.js');
+    await hookPull();
+  }, 'hook-pull'));
 
 program
   .command('completion')

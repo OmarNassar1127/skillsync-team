@@ -1,83 +1,55 @@
 import fs from 'fs-extra';
+import { fileURLToPath } from 'node:url';
 import { SETTINGS_FILE, HOOKS_DIR, HOOK_SCRIPT, LOCK_FILE } from './paths.js';
 
 const HOOK_IDENTIFIER = 'skillsync-auto-pull.sh';
 
-const HOOK_SCRIPT_CONTENT = `#!/bin/bash
+// The hook only handles the cooldown; the real work is `skillsync hook-pull`, which
+// keeps local edits, applies the subagent policy and reports what changed.
+function hookScript() {
+  const node = process.execPath;
+  const bin = fileURLToPath(new URL('../../bin/skillsync.js', import.meta.url));
+  return `#!/bin/bash
 # SkillSync Auto-Pull Hook
 # Installed by: skillsync link
-# Pulls latest shared skills at the start of each Claude Code session.
+# Pulls shared skills at most once per hour, on a prompt in Claude Code.
 
 SKILLSYNC_DIR="$HOME/.skillsync"
-REPO_DIR="$SKILLSYNC_DIR/repo"
 LOCK_FILE="$SKILLSYNC_DIR/.pull-lock"
-COOLDOWN=3600  # Only pull once per hour (seconds)
+COOLDOWN=3600  # seconds
 
-# Check if repo exists
-if [ ! -d "$REPO_DIR/.git" ]; then
-  exit 0
-fi
+[ -d "$SKILLSYNC_DIR/repo/.git" ] || exit 0
 
-# Check cooldown
 if [ -f "$LOCK_FILE" ]; then
   LAST_PULL=$(cat "$LOCK_FILE" 2>/dev/null || echo "0")
   NOW=$(date +%s)
-  ELAPSED=$((NOW - LAST_PULL))
-  if [ "$ELAPSED" -lt "$COOLDOWN" ]; then
-    exit 0
-  fi
+  [ $((NOW - LAST_PULL)) -lt "$COOLDOWN" ] && exit 0
 fi
+date +%s > "$LOCK_FILE"
 
-# Attempt silent pull
-cd "$REPO_DIR" && git pull --quiet 2>/dev/null
-
-if [ $? -eq 0 ]; then
-  date +%s > "$LOCK_FILE"
-
-  SKILLS_SRC="$REPO_DIR/skills"
-  SKILLS_DST="$HOME/.claude/skills"
-
-  if [ -d "$SKILLS_SRC" ]; then
-    for skill_dir in "$SKILLS_SRC"/*/; do
-      [ -d "$skill_dir" ] || continue
-      skill_name=$(basename "$skill_dir")
-      mkdir -p "$SKILLS_DST/$skill_name"
-      # --no-links: skip symlinks. A skill from the shared repo is untrusted; a
-      # symlink could point at local secrets (e.g. ~/.ssh/id_rsa) and leak them.
-      rsync -a --no-links --delete --exclude='.git' --exclude='.DS_Store' \\
-        "$skill_dir" "$SKILLS_DST/$skill_name/" 2>/dev/null
-    done
-  fi
-
-  # Subagents: one plain .md file each. Symlinks are skipped for the same reason as above.
-  # Agents with hooks, mcpServers or permissionMode can run code or skip prompts, so the
-  # hook never installs them; "skillsync pull" checks those against skillsync.policy.json.
-  AGENTS_SRC="$REPO_DIR/agents"
-  AGENTS_DST="$HOME/.claude/agents"
-  AGENT_COUNT=0
-  if [ -d "$AGENTS_SRC" ]; then
-    mkdir -p "$AGENTS_DST"
-    for agent_file in "$AGENTS_SRC"/*.md; do
-      [ -f "$agent_file" ] && [ ! -L "$agent_file" ] || continue
-      grep -qE '^[[:space:]]*(hooks|mcpServers|permissionMode)[[:space:]]*:' "$agent_file" && continue
-      cp "$agent_file" "$AGENTS_DST/" 2>/dev/null && AGENT_COUNT=$((AGENT_COUNT + 1))
-    done
-  fi
-
-  SKILL_COUNT=$(ls -d "$SKILLS_SRC"/*/ 2>/dev/null | wc -l | tr -d ' ')
-  if [ "$SKILL_COUNT" -gt "0" ] || [ "$AGENT_COUNT" -gt "0" ]; then
-    if [ "$AGENT_COUNT" -gt "0" ]; then
-      echo "[SkillSync] $SKILL_COUNT shared team skills and $AGENT_COUNT subagents synced."
-    else
-      echo "[SkillSync] $SKILL_COUNT shared team skills synced."
-    fi
-  fi
+NODE=${JSON.stringify(node)}
+BIN=${JSON.stringify(bin)}
+if [ -x "$NODE" ] && [ -f "$BIN" ]; then
+  "$NODE" "$BIN" hook-pull 2>/dev/null
+elif command -v skillsync >/dev/null 2>&1; then
+  skillsync hook-pull 2>/dev/null
 fi
+exit 0
 `;
+}
+
+// Rewrite an installed hook script when this version writes a different one.
+export async function refreshHook() {
+  if (!await fs.pathExists(HOOK_SCRIPT)) return false;
+  const want = hookScript();
+  if ((await fs.readFile(HOOK_SCRIPT, 'utf8')) === want) return false;
+  await fs.writeFile(HOOK_SCRIPT, want, { mode: 0o755 });
+  return true;
+}
 
 export async function installHook() {
   await fs.ensureDir(HOOKS_DIR);
-  await fs.writeFile(HOOK_SCRIPT, HOOK_SCRIPT_CONTENT, { mode: 0o755 });
+  await fs.writeFile(HOOK_SCRIPT, hookScript(), { mode: 0o755 });
 
   const settings = await readSettings();
 

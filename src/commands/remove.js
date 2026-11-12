@@ -24,6 +24,11 @@ export async function remove(skillName) {
 
   const config = await readConfig();
 
+  // Pull before reading the registry: a stale copy would drop teammates' new entries.
+  const s1 = spinner('Pulling latest...');
+  await pullLatest();
+  s1.succeed('Pulled latest');
+
   const registry = await readRegistry();
   if (!section(registry, kind)[name]) {
     throw notFound(kind, name, 'remote');
@@ -34,10 +39,6 @@ export async function remove(skillName) {
     log.info('Cancelled.');
     return;
   }
-
-  const s1 = spinner('Pulling latest...');
-  await pullLatest();
-  s1.succeed('Pulled latest');
 
   const repoPath = kind.repoPath(name);
   if (await fs.pathExists(repoPath)) {

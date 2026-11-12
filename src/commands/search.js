@@ -2,8 +2,7 @@ import fs from 'fs-extra';
 import { search as inquirerSearch, select } from '@inquirer/prompts';
 import chalk from 'chalk';
 import { readConfig } from '../lib/config.js';
-import { readRegistry, writeRegistry } from '../lib/registry.js';
-import { embedText, cosineSimilarity, isValidEmbedding } from '../lib/semantic.js';
+import { readRegistry } from '../lib/registry.js';
 import { log } from '../lib/logger.js';
 import { SkillSyncError } from '../lib/errors.js';
 import { KINDS, section, listLocalItems } from '../lib/items.js';
@@ -15,63 +14,43 @@ function isInteractive() {
   return process.stdin.isTTY && process.stdout.isTTY;
 }
 
-// Returns top N skills matching the query, scored 0..1 (cosine for semantic).
-// Hybrid: exact-substring matches get a 1.0 boost and short-circuit semantic.
-async function rankSkills(query, skills, options = {}) {
+// Word-based ranking over name and description. Every query word must match;
+// when nothing matches all words, items matching some words are shown instead.
+// Scores are 0..1. Name hits weigh twice a description hit; the whole phrase adds a bonus.
+function rankSkills(query, skills, options = {}) {
   const limit = options.limit || DEFAULT_LIMIT;
-  if (!query) {
-    return skills.slice(0, limit).map(s => ({ ...s, score: 0 }));
-  }
+  const q = (query || '').toLowerCase().trim();
+  if (!q) return skills.slice(0, limit).map(s => ({ ...s, score: 0 }));
 
-  const q = query.toLowerCase().trim();
-
-  // Lexical pass: substring matches in name or description go first.
-  const lexicalHits = [];
-  const semanticPool = [];
-  for (const s of skills) {
-    const haystack = `${s.name} ${s.description || ''}`.toLowerCase();
-    if (haystack.includes(q)) {
-      lexicalHits.push({ ...s, score: 1.0, matchType: 'lexical' });
-    } else {
-      semanticPool.push(s);
+  const words = q.split(/[\s_\-:/]+/).filter(Boolean);
+  const max = words.length * 3 + 2;
+  const scored = skills.map(s => {
+    const name = s.name.toLowerCase();
+    const desc = (s.description || '').toLowerCase();
+    let hits = 0;
+    let points = 0;
+    for (const w of words) {
+      const inName = name.includes(w);
+      const inDesc = desc.includes(w);
+      if (inName || inDesc) hits++;
+      points += (inName ? 2 : 0) + (inDesc ? 1 : 0);
     }
-  }
+    if (`${name} ${desc}`.includes(q)) points += 2;
+    return { ...s, hits, score: Math.min(1, points / max) };
+  }).filter(s => s.hits > 0);
 
-  // If we have enough lexical hits, skip semantic entirely (super fast).
-  if (lexicalHits.length >= limit) {
-    return lexicalHits.slice(0, limit);
-  }
-
-  // Otherwise embed the query and score the rest.
-  let queryEmbedding;
-  try {
-    queryEmbedding = await embedText(query);
-  } catch {
-    queryEmbedding = null;
-  }
-
-  const semanticHits = [];
-  if (queryEmbedding) {
-    for (const s of semanticPool) {
-      if (!isValidEmbedding(s.descriptionEmbedding)) continue;
-      const score = cosineSimilarity(queryEmbedding, s.descriptionEmbedding);
-      if (score > 0.15) {
-        semanticHits.push({ ...s, score, matchType: 'semantic' });
-      }
-    }
-    semanticHits.sort((a, b) => b.score - a.score);
-  }
-
-  return [...lexicalHits, ...semanticHits].slice(0, limit);
+  const all = scored.filter(s => s.hits === words.length);
+  const pool = all.length > 0 ? all : scored;
+  pool.sort((a, b) => b.hits - a.hits || b.score - a.score);
+  return pool.slice(0, limit);
 }
 
 function formatRow(hit) {
   const score = chalk.dim(hit.score.toFixed(2));
   const name = chalk.cyan(hit.name.padEnd(28));
   const desc = (hit.description || '').slice(0, 80);
-  const tag = hit.matchType === 'lexical' ? chalk.green('lex') : chalk.yellow('sem');
   const local = hit.localOnly ? chalk.magenta(' not shared') : '';
-  return `${name} ${score} ${chalk.dim('[' + tag + ']')}${local}  ${chalk.dim(desc)}`;
+  return `${name} ${score}${local}  ${chalk.dim(desc)}`;
 }
 
 function collectSkills(registry) {
@@ -90,7 +69,6 @@ function collectSkills(registry) {
         description: s.description || '',
         version: s.skillVersion,
         pushedBy: s.pushedBy,
-        descriptionEmbedding: s.descriptionEmbedding,
       });
     }
   }
@@ -116,61 +94,12 @@ async function collectLocalOnly(registry) {
   return out;
 }
 
-// Lazy-generate embeddings for skills that don't have one yet.
-// Called once per `skillsync search` invocation.
-// NOTE: deliberately uses a static log line, NOT an ora spinner — an animated
-// spinner running concurrently with the transformers model load floods the
-// stdout buffer and can deadlock under a pty (CI, `expect`, some terminals).
-async function ensureEmbeddings(skills) {
-  const missing = skills.filter(s => !s.localOnly && !isValidEmbedding(s.descriptionEmbedding) && s.description);
-  if (missing.length === 0) return { skills, generated: 0 };
-
-  log.dim(`Generating embeddings for ${missing.length} skill${missing.length === 1 ? '' : 's'}...`);
-  for (const sk of missing) {
-    try {
-      sk.descriptionEmbedding = await embedText(`${sk.name}: ${sk.description}`);
-    } catch {
-      // Skip — that skill just won't appear in semantic results.
-    }
-  }
-  log.dim(`Generated ${missing.length} embedding${missing.length === 1 ? '' : 's'}.`);
-  return { skills, generated: missing.length };
-}
-
-// Persist any lazy-generated embeddings back to the registry so future searches are fast.
-async function persistEmbeddings(skills, registry) {
-  let changed = false;
-  for (const s of skills) {
-    const reg = section(registry, s.kind)[s.regKey];
-    if (reg && isValidEmbedding(s.descriptionEmbedding) && !isValidEmbedding(reg.descriptionEmbedding)) {
-      reg.descriptionEmbedding = s.descriptionEmbedding;
-      changed = true;
-    }
-  }
-  if (changed) {
-    await writeRegistry(registry);
-  }
-  return changed;
-}
-
-async function runInteractive(skills, registry) {
-  // Static message, not an ora spinner — see note on ensureEmbeddings().
-  log.dim('Loading semantic model (first run downloads ~25MB)...');
-  try {
-    await embedText('warmup');
-    log.success('Semantic model ready.');
-  } catch (err) {
-    log.warn('Semantic model failed to load — falling back to lexical search only.');
-  }
-
-  await ensureEmbeddings(skills);
-  await persistEmbeddings(skills, registry);
-
+async function runInteractive(skills) {
   try {
     const selected = await inquirerSearch({
       message: 'Find a skill (type to search, enter to select, esc to cancel)',
       source: async (input) => {
-        const hits = await rankSkills(input || '', skills);
+        const hits = rankSkills(input || '', skills);
         return hits.map(h => ({
           name: formatRow(h),
           value: h.key,
@@ -248,11 +177,8 @@ async function chooseAction(skill) {
   }
 }
 
-async function runBatch(query, skills, registry, options) {
-  await ensureEmbeddings(skills);
-  await persistEmbeddings(skills, registry);
-
-  const hits = await rankSkills(query, skills, { limit: options.limit || DEFAULT_LIMIT });
+async function runBatch(query, skills, options) {
+  const hits = rankSkills(query, skills, { limit: options.limit || DEFAULT_LIMIT });
 
   if (hits.length === 0) {
     log.info(`No matches for "${query}".`);
@@ -302,7 +228,7 @@ export async function searchCmd(query, options = {}) {
   }
 
   if (query) {
-    return runBatch(query, skills, registry, options);
+    return runBatch(query, skills, options);
   }
 
   if (!isInteractive()) {
@@ -312,5 +238,5 @@ export async function searchCmd(query, options = {}) {
     );
   }
 
-  return runInteractive(skills, registry);
+  return runInteractive(skills);
 }

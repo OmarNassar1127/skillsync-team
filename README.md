@@ -8,6 +8,13 @@ You and your team use [Claudeception](https://github.com/OmarNassar1127/Claudece
 
 - **Act from search.** Pick a result in `skillsync search` (with or without a query) and choose Push, Pull or Show diff. Search pulls the shared repo first and also lists your local skills that are not shared yet.
 - **Push merges instead of overwriting.** When a teammate pushed a newer version of an item you also changed, `skillsync push` offers a three-way merge, a diff, overwrite or skip. See [Conflict Handling](#conflict-handling).
+- **Install as a Claude Code plugin.** The shared repo is also a plugin marketplace. Teammates can install all shared skills with `/plugin`, without the CLI. See [Plugin marketplace](#plugin-marketplace).
+- **`skillsync push --pr`.** Push to a branch and open a pull request instead of pushing to the default branch.
+- **Safer auto-sync.** The hook keeps your local edits, applies the subagent policy, and prints what changed: `[SkillSync] bob updated deploy-check 1.2.0 → 1.3.0`.
+- **`skillsync subscribe`.** Choose which shared items this machine installs.
+- **`skillsync log` and `skillsync rollback`.** See the version history of an item and restore an older version.
+- **Smaller install.** Search ranks by words. The local search model is removed, so the install is about 6 MB instead of about 470 MB.
+- **Changed:** `push --all` pushes only items that are already shared (add `--new` for the rest). `archive` is local: the team keeps the shared copy. See [CHANGELOG.md](CHANGELOG.md) for the full list of fixes.
 
 ## What's new in 3.2
 
@@ -18,11 +25,11 @@ You and your team use [Claudeception](https://github.com/OmarNassar1127/Claudece
 
 ## What's new in 3.1
 
-- **`skillsync search`** — true semantic search across your team's skills. Runs **offline** via a local ONNX model (`Xenova/all-MiniLM-L6-v2`). No API key, no network at search time. Two modes: interactive type-as-you-go search bar (no args) or scriptable batch mode (`skillsync search "query"`). Hybrid scoring: substring matches return in ~30ms, fuzzy queries fall through to semantic in ~150ms with the model cached. Embeddings ride along in `registry.json` and are computed at push time so the whole team benefits.
+- **`skillsync search`** (the local model was removed in 3.3; search now ranks by words) — true semantic search across your team's skills. Runs **offline** via a local ONNX model (`Xenova/all-MiniLM-L6-v2`). No API key, no network at search time. Two modes: interactive type-as-you-go search bar (no args) or scriptable batch mode (`skillsync search "query"`). Hybrid scoring: substring matches return in ~30ms, fuzzy queries fall through to semantic in ~150ms with the model cached. Embeddings ride along in `registry.json` and are computed at push time so the whole team benefits.
 
 ## What's new in 3.0
 
-- **`skillsync archive [skill]`** — clean up your skill set without losing anything. Archive removes a skill from the shared repo + registry **and** moves your local copy out of `~/.claude/skills/` into `~/.skillsync/archive/`. Claude Code stops loading it; the files are preserved with metadata (when, who, why) for later restoration.
+- **`skillsync archive [skill]`** — clean up your skill set without losing anything. Since 3.3, archive is local only and the shared copy stays. Archive moves your local copy out of `~/.claude/skills/` into `~/.skillsync/archive/`. Claude Code stops loading it; the files are preserved with metadata (when, who, why) for later restoration.
 - **`skillsync unarchive [skill]`** — restore an archived skill back to active use. Picker shows what's in your archive, with the date and reason from when you archived.
 - **`skillsync archived`** — list everything currently in your archive with metadata.
 - **Tab completion** — `skillsync push <TAB>` completes to your local skill names; `skillsync unarchive <TAB>` to your archived ones; etc. One-line install via `skillsync completion <bash|zsh|fish>`.
@@ -58,7 +65,7 @@ Upgrade existing installs: `skillsync update` (or `npm install -g skillsync-team
 - **`skillsync update`** — self-update command. Checks npm for the latest version and runs the install for you. Use `--check` to just check without installing.
 
 **2.0**
-- **Interactive picker for `skillsync push`** — run with no arguments and get a checkbox list of only your **pushable** skills (new and locally-changed; skills already in sync are hidden). Local changes are pre-selected. Space toggles, enter pushes them all in a single batched commit. No more remembering exact skill names.
+- **Interactive picker for `skillsync push`** — run with no arguments and get a checkbox list of only your **pushable** skills (new and locally-changed; skills already in sync are hidden). Nothing is pre-selected. Space toggles, enter pushes them all in a single batched commit. No more remembering exact skill names.
 - **Interactive picker for `skillsync pull`** — same UX in reverse. New and updated skills from teammates show up as a checklist; pick which ones you want.
 - **Auto version bump** — push a skill whose content changed but whose `version:` didn't? SkillSync bumps it for you (default: patch) and refreshes the `date:` field. No more "forgot to bump" registries full of `v0.0.0`.
 - **`--all` flag** on push and pull for non-interactive use.
@@ -92,7 +99,7 @@ skillsync init git@github.com:your-team/shared-skills.git
 
 ### 3. Push your best skills
 
-Run `skillsync push` with no argument to open an interactive picker. It shows only the skills that have something to push — new ones and ones with local changes — so the list stays short. Local changes are pre-selected, so usually you just hit enter:
+Run `skillsync push` with no argument to open an interactive picker. It shows only the skills that have something to push — new ones and ones with local changes — so the list stays short. Nothing is pre-selected: press space on each item to push, then enter:
 
 ```bash
 skillsync push
@@ -123,7 +130,7 @@ skillsync pull
 skillsync link
 ```
 
-Now skills auto-pull at the start of each Claude Code session (1-hour cooldown).
+Now shared skills update when you send a prompt in Claude Code, at most once per hour. Items you edited locally are not overwritten.
 
 ## Commands
 
@@ -140,11 +147,14 @@ Now skills auto-pull at the start of each Claude Code session (1-hour cooldown).
 | `skillsync remove <skill-name>` | Remove a skill from shared repo (keeps local) |
 | `skillsync update` | Self-update SkillSync to the latest version on npm |
 | `skillsync diff <skill>` | Show what would change between your local skill and the shared repo |
-| `skillsync archive [skill]` | Archive skill(s) — drops from shared repo and deactivates locally (preserved in `~/.skillsync/archive/`) |
+| `skillsync archive [skill]` | Archive skill(s) on this machine (preserved in `~/.skillsync/archive/`). The shared copy stays; use `remove` to delete it for everyone |
 | `skillsync unarchive [skill]` | Restore an archived skill back to `~/.claude/skills/` |
 | `skillsync archived` | List archived skills with metadata |
 | `skillsync completion <shell>` | Print a tab-completion script for bash, zsh, or fish |
-| `skillsync search [query]` | Semantic search across all known skills. With no query: interactive, then Push / Pull / Show diff for the selected item |
+| `skillsync search [query]` | Search shared and local skills by words. In a terminal, select a result to Push, Pull or Show diff |
+| `skillsync subscribe [items...]` | Choose which shared items `pull` and the hook install on this machine. `--remove <item>`, `--list` |
+| `skillsync log <item>` | Show the version history of a shared item |
+| `skillsync rollback <item> [version\|commit]` | Restore an older version into your local copy. Default: the previous version. Then run `push` |
 | `skillsync ignore [items...]` | Hide unpushed items from the push picker. No name → picker. `--list`, `--remove <item>` |
 
 Every command that takes a skill name also takes `agent:<name>` for a subagent.
@@ -153,7 +163,9 @@ Every command that takes a skill name also takes `agent:<name>` for a subagent.
 
 | Flag | Description |
 |------|-------------|
-| `-a, --all` | Push every changed skill without the picker |
+| `-a, --all` | Push every changed item that is already shared, without the picker |
+| `--new` | With `--all`: also push items that were never shared |
+| `--pr` | Push to a new branch and open a pull request (uses `gh` when installed, else prints the compare URL) |
 | `-f, --force` | Push even if skill is in your exclude list |
 | `-m, --message <msg>` | Custom commit message |
 | `-b, --bump <level>` | Auto-bump level when content changed but version didn't: `patch` (default), `minor`, `major`, `none` |
@@ -204,10 +216,12 @@ SkillSync uses Git as the transport layer. No server, no database, no accounts �
 4. You tick which to apply; the picked ones are copied into `~/.claude/skills/` (skips the rest)
 
 **Auto-sync:**
-- `skillsync link` installs a Claude Code hook (`UserPromptSubmit`)
-- On each session start, it silently pulls the latest skills
-- 1-hour cooldown prevents excessive git operations
-- Fails silently — never blocks your Claude Code session
+- `skillsync link` installs a Claude Code hook (`UserPromptSubmit`). Run it again after you update SkillSync.
+- On a prompt, at most once per hour, the hook runs `skillsync hook-pull`.
+- It installs new shared items and updates items that you did not change since your last sync. It does not change an item with local edits; it names the item instead.
+- It applies the same subagent checks and repo policy as `skillsync pull`, and skips items you unsubscribed from.
+- It prints one line per change, for example `[SkillSync] bob updated deploy-check 1.2.0 → 1.3.0`.
+- It never blocks your Claude Code session.
 
 ## Subagents
 
@@ -224,9 +238,53 @@ skillsync archive agent:code-reviewer  # moves it to ~/.skillsync/archive-agents
 - Only top-level `*.md` files in `~/.claude/agents/` count. SkillSync ignores dotfiles, subfolders and symlinks. Claude Code also reads subfolders; SkillSync does not sync them.
 - `push` refuses a subagent when the frontmatter is missing, `name` is not the file name, or `description` is empty.
 - `push` and `pull` refuse a subagent with `hooks`, `mcpServers`, or a `permissionMode` other than `default` or `plan`. These fields can run commands or skip permission prompts on every machine that pulls the subagent. To allow a field, add it to `allowFields` in the repo policy.
-- The auto-sync hook (`skillsync link`) copies subagents too, but never one that has `hooks`, `mcpServers` or `permissionMode`. Run `skillsync link` again to update an installed hook.
+- The auto-sync hook (`skillsync link`) applies the same checks and the repo policy. Run `skillsync link` again to update an installed hook.
 
 SkillSync 3.1 and earlier ignore the `agents` section. They keep it when they push, but the README they generate does not list subagents.
+
+## Subscribe
+
+By default, `skillsync pull` and the auto-sync hook install every shared item. `skillsync subscribe` opens a picker: checked items are installed and kept up to date on this machine. Unchecked items are skipped. Copies that are already installed stay in place.
+
+```bash
+skillsync subscribe                 # picker
+skillsync subscribe --remove big-skill
+skillsync subscribe big-skill       # subscribe again
+skillsync pull -s big-skill         # install one item once, subscribed or not
+```
+
+The list is local to your machine (`~/.skillsync/config.json` → `unsubscribed`). `skillsync archive` unsubscribes the item; `skillsync unarchive` subscribes it again.
+
+## History and rollback
+
+```bash
+skillsync log deploy-check               # versions, dates, commit messages
+skillsync rollback deploy-check 1.2.0    # or a commit SHA; default: the previous version
+skillsync push deploy-check              # share the restored version
+```
+
+`rollback` backs up your local copy, restores the old files, and sets the version to the current shared version, so the next `push` bumps past it.
+
+## Plugin marketplace
+
+Every write to the shared repo also writes `.claude-plugin/marketplace.json`. The marketplace has one plugin at the repo root, so `skills/<name>/SKILL.md` and `agents/<name>.md` load as that plugin. Teammates who do not want the CLI can run:
+
+```
+/plugin marketplace add your-org/your-shared-repo
+/plugin install <name>@<name>
+```
+
+`<name>` is the repo name; the shared repo's README shows the exact commands. Plugin skills are namespaced (`<name>:<skill>`). The manifest has no version, so `/plugin marketplace update` picks up each new commit.
+
+The plugin route does not apply `skillsync.policy.json`. If the policy matters, use `skillsync pull` or the hook.
+
+## Pull requests
+
+```bash
+skillsync push my-skill --pr
+```
+
+SkillSync commits to a new branch `skillsync/<you>/<items>-<id>`, pushes it, and opens a pull request with `gh` when it is installed. Without `gh`, it prints the GitHub compare URL. Your clone goes back to the default branch. Teammates get the change when the pull request is merged. Use this with branch protection on the default branch.
 
 ## Repo policy
 
@@ -290,7 +348,7 @@ Use `npx skillsync-team`, not `npx skillsync`. On npm, `skillsync` is a differen
 - It does not run `init`, does not ask questions, does not use `~/.skillsync`, and never installs the auto-sync hook.
 - `--ref <sha|tag|branch>` fetches that exact version. Use a full commit SHA or a tag for reproducible runs.
 - It writes into `~/.claude/skills/` and `~/.claude/agents/`, or into `--into <dir>` as the `.claude` root. It replaces each installed item completely.
-- `push`, `remove`, `archive`, `unarchive`, `link`, `unlink`, `init` and `ignore` exit with code 1 in CI mode.
+- `push`, `remove`, `archive`, `unarchive`, `link`, `unlink`, `init`, `ignore`, `subscribe` and `rollback` exit with code 1 in CI mode.
 - It fails with a non-zero exit, before it writes anything, when authentication or the network fails, a requested item does not exist, an item contains a symlink, an item does not match its registry checksum, or a subagent breaks the repo policy.
 - It sends the token as an HTTP header through git environment variables. The token is not in the command line, not in `.git/config`, and not in the output.
 - It prints the repo commit SHA and one line per item:
@@ -349,11 +407,11 @@ When you pull and a skill has changed both locally and remotely:
 2. If you accept it (or use `--all`), your local version is **backed up** to `~/.skillsync/backups/`
 3. The remote version overwrites local; you can compare and merge manually from the backup
 
-For Git-level conflicts (rare — two people pushing the same skill simultaneously):
+When two people push at the same time, the second push is replayed on top of the first and sent again. If git cannot replay it:
 
 ```bash
-skillsync pull --theirs    # Accept remote version
-skillsync push my-skill --force  # Override with your version
+skillsync pull --theirs              # Accept the remote version
+skillsync push my-skill --overwrite  # Replace it with your version
 ```
 
 ## What Gets Synced
@@ -394,6 +452,8 @@ SkillSync auto-generates the repo structure:
 shared-skills-repo/
 ├── README.md              # Auto-generated skill table
 ├── registry.json          # Machine-readable manifest
+├── .claude-plugin/
+│   └── marketplace.json   # Auto-generated: install as a Claude Code plugin
 ├── skillsync.policy.json  # Optional: subagent tool policy
 ├── skills/
 │   ├── claudeception/

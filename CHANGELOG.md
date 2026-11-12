@@ -4,19 +4,33 @@ All notable changes to `skillsync-team`.
 
 ## [3.3.0] — 2026-11-12
 
-> **Push and pull from search. Push merges instead of overwriting.**
+> **Push and pull from search, merge on push, plugin marketplace, pull requests, safer auto-sync.**
 
-### New: actions in `skillsync search`
+### New
 
-After you select a result, a menu offers Push my local copy, Pull the shared version (backed up first), Show diff, or Cancel. Items not installed locally offer Pull only. Local items that were never pushed show as "not shared" and offer Push. In a terminal, `skillsync search <query>` opens the same menu over its matches. Interactive search pulls the shared repo first.
+- **Actions in `skillsync search`.** Select a result to Push, Pull (your copy is backed up first), or Show diff. Local items that were never shared show as "not shared" and offer Push. In a terminal, `skillsync search <query>` opens the same menu. Interactive search pulls the shared repo first.
+- **Three-way merge on push.** When the shared version changed since you last synced an item, `push` offers merge, show what they changed, diff, overwrite or skip. Merge uses `git merge-file` against the commit you last synced, carries deletions from either side, keeps your copy of a binary file both sides changed, and shows the result before it pushes. Conflicts are written as markers into your local copy and nothing is pushed; `push` refuses files with markers and does not ask to merge again after you fix them. Non-interactive pushes stop with an error; `--overwrite` replaces their version. The synced commit per item is in `config.json` under `bases`.
+- **Plugin marketplace.** Every write to the shared repo also writes `.claude-plugin/marketplace.json`, with one plugin at the repo root. Install with `/plugin marketplace add` and `/plugin install`.
+- **`push --pr`.** Commits to a new branch, pushes it, and opens a pull request with `gh` (or prints the compare URL).
+- **`skillsync subscribe`.** Choose which shared items `pull` and the hook install on this machine.
+- **`skillsync log <item>` and `skillsync rollback <item> [version|commit]`.**
+- **The auto-sync hook says what changed**, for example `[SkillSync] bob updated deploy-check 1.2.0 → 1.3.0`.
 
-### Changed: `skillsync push` no longer overwrites a teammate's newer version
+### Changed
 
-When the shared version changed since you last synced the item, `push` offers merge, diff, overwrite or skip. Merge is a three-way `git merge-file` against the commit you last synced, carries deletions from either side, and shows the merged result before asking to push. Conflicts are written as markers into your local copy and nothing is pushed; after you fix them, `push` goes through without asking again. `push` refuses items with conflict markers. Binary files changed on both sides keep your copy.
+- **The auto-sync hook runs `skillsync hook-pull`.** It no longer overwrites items with local edits, applies the subagent validation and repo policy, records merge bases, and skips unsubscribed items. Run `skillsync link` again to install the new hook.
+- **`push --all` pushes only items that are already shared.** Add `--new` to also publish never-shared items.
+- **`archive` is local.** The shared copy stays (use `remove` to delete it for everyone). Archive unsubscribes the item on this machine; `unarchive` subscribes it again. `archive -m` is removed.
+- **Search ranks by words.** The local model (`@huggingface/transformers`, about 470 MB installed) is removed; the install is about 6 MB. `registry.json` no longer stores embeddings; existing ones are removed on the next write.
+- **`init` makes no commit.** Members are recorded on their first push.
 
 ### Fixed
 
-- A file deleted from a local skill is now deleted from the shared repo on push. Before, it stayed in the repo. Non-interactive pushes stop with an error for that item; `--overwrite` restores the old behaviour. The synced commit per item is stored in `config.json` under `bases`.
+- A rejected push (a teammate pushed first) is replayed on top of the remote and sent again. Commits left over from an earlier failed push are sent by the next `push`.
+- `remove` read the registry before it pulled, so it could drop a teammate's newly pushed item.
+- `pull` and `push` now delete files that were deleted on the other side. Before, deleted files stayed.
+- A member without push rights was left one commit ahead after `init`, and every later pull failed.
+- The merge-conflict hint pointed to `push --force`; it is `push --overwrite`.
 
 ## [3.2.0] — 2026-11-05
 

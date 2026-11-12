@@ -140,6 +140,11 @@ check "unarchive re-subscribes" '! node -e "process.exit((require(\"$T/alice/.sk
 echo "13. search ranks by words"
 ss bob search "gamma thing"
 check "multi-word query finds the skill" 'grep -q "gamma" <<<"$OUT"'
+mkdir -p "$T/bob/.claude/skills/release-checklist"
+printf -- '---\nname: release-checklist\ndescription: Steps to ship a new version to production servers\n---\nx\n' > "$T/bob/.claude/skills/release-checklist/SKILL.md"
+ss bob search "deploy stuff"
+check "semantic match without shared words" 'grep -q "release-checklist.*\[sem\]" <<<"$OUT"'
+check "embeddings cached locally, shared repo stays clean" '[ -s "$T/bob/.skillsync/search-cache.json" ] && [ -z "$(git -C "$T/bob/.skillsync/repo" status --porcelain)" ]'
 
 echo
 echo "$PASS passed, $FAIL failed"

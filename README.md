@@ -13,7 +13,7 @@ You and your team use [Claudeception](https://github.com/OmarNassar1127/Claudece
 - **Safer auto-sync.** The hook keeps your local edits, applies the subagent policy, and prints what changed: `[SkillSync] bob updated deploy-check 1.2.0 → 1.3.0`.
 - **`skillsync subscribe`.** Choose which shared items this machine installs.
 - **`skillsync log` and `skillsync rollback`.** See the version history of an item and restore an older version.
-- **Smaller install.** Search ranks by words. The local search model is removed, so the install is about 6 MB instead of about 470 MB.
+- **Search embeddings move out of the shared repo.** They are cached on your machine in `~/.skillsync/search-cache.json`, so `registry.json` diffs stay small and search never leaves uncommitted changes in the clone.
 - **Changed:** `push --all` pushes only items that are already shared (add `--new` for the rest). `archive` is local: the team keeps the shared copy. See [CHANGELOG.md](CHANGELOG.md) for the full list of fixes.
 
 ## What's new in 3.2
@@ -25,7 +25,7 @@ You and your team use [Claudeception](https://github.com/OmarNassar1127/Claudece
 
 ## What's new in 3.1
 
-- **`skillsync search`** (the local model was removed in 3.3; search now ranks by words) — true semantic search across your team's skills. Runs **offline** via a local ONNX model (`Xenova/all-MiniLM-L6-v2`). No API key, no network at search time. Two modes: interactive type-as-you-go search bar (no args) or scriptable batch mode (`skillsync search "query"`). Hybrid scoring: substring matches return in ~30ms, fuzzy queries fall through to semantic in ~150ms with the model cached. Embeddings ride along in `registry.json` and are computed at push time so the whole team benefits.
+- **`skillsync search`** — true semantic search across your team's skills. Runs **offline** via a local ONNX model (`Xenova/all-MiniLM-L6-v2`). No API key, no network at search time. Two modes: interactive type-as-you-go search bar (no args) or scriptable batch mode (`skillsync search "query"`). Hybrid scoring: substring matches return in ~30ms, fuzzy queries fall through to semantic in ~150ms with the model cached. Since 3.3, embeddings are cached locally in `~/.skillsync/search-cache.json` instead of `registry.json`.
 
 ## What's new in 3.0
 
@@ -151,7 +151,7 @@ Now shared skills update when you send a prompt in Claude Code, at most once per
 | `skillsync unarchive [skill]` | Restore an archived skill back to `~/.claude/skills/` |
 | `skillsync archived` | List archived skills with metadata |
 | `skillsync completion <shell>` | Print a tab-completion script for bash, zsh, or fish |
-| `skillsync search [query]` | Search shared and local skills by words. In a terminal, select a result to Push, Pull or Show diff |
+| `skillsync search [query]` | Semantic search across shared and local skills (offline, local model). In a terminal, select a result to Push, Pull or Show diff |
 | `skillsync subscribe [items...]` | Choose which shared items `pull` and the hook install on this machine. `--remove <item>`, `--list` |
 | `skillsync log <item>` | Show the version history of a shared item |
 | `skillsync rollback <item> [version\|commit]` | Restore an older version into your local copy. Default: the previous version. Then run `push` |

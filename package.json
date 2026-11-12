@@ -1,7 +1,7 @@
 {
   "name": "skillsync-team",
   "version": "3.3.0",
-  "description": "Git-native skill and subagent sharing for Claude Code teams. Three-way merge on push, pull requests, Claude Code plugin marketplace, search with push/pull, read-only CI mode, repo tool policy, auto version bump.",
+  "description": "Git-native skill and subagent sharing for Claude Code teams. Three-way merge on push, pull requests, Claude Code plugin marketplace, semantic search with push/pull, read-only CI mode, repo tool policy, auto version bump.",
   "type": "module",
   "bin": {
     "skillsync": "bin/skillsync.js"
@@ -32,6 +32,7 @@
     "url": "git+https://github.com/OmarNassar1127/skillsync-team.git"
   },
   "dependencies": {
+    "@huggingface/transformers": "^4.2.0",
     "@inquirer/prompts": "^8.4.2",
     "chalk": "^5.3.0",
     "commander": "^12.1.0",

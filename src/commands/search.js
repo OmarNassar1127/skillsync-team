@@ -2,7 +2,10 @@ import fs from 'fs-extra';
 import { search as inquirerSearch, select } from '@inquirer/prompts';
 import chalk from 'chalk';
 import { readConfig } from '../lib/config.js';
+import { createHash } from 'node:crypto';
 import { readRegistry } from '../lib/registry.js';
+import { embedText, cosineSimilarity, isValidEmbedding, MODEL_INFO } from '../lib/semantic.js';
+import { SEARCH_CACHE } from '../lib/paths.js';
 import { log } from '../lib/logger.js';
 import { SkillSyncError } from '../lib/errors.js';
 import { KINDS, section, listLocalItems } from '../lib/items.js';
@@ -14,10 +17,11 @@ function isInteractive() {
   return process.stdin.isTTY && process.stdout.isTTY;
 }
 
-// Word-based ranking over name and description. Every query word must match;
-// when nothing matches all words, items matching some words are shown instead.
-// Scores are 0..1. Name hits weigh twice a description hit; the whole phrase adds a bonus.
-function rankSkills(query, skills, options = {}) {
+// Hybrid ranking. Items that contain every query word come first (lexical). If that
+// gives fewer than `limit`, the rest are ranked by cosine similarity of their cached
+// embedding to the query (semantic). Without the model, items matching some of the
+// words fill the list instead. Scores are 0..1.
+async function rankSkills(query, skills, options = {}) {
   const limit = options.limit || DEFAULT_LIMIT;
   const q = (query || '').toLowerCase().trim();
   if (!q) return skills.slice(0, limit).map(s => ({ ...s, score: 0 }));
@@ -36,21 +40,73 @@ function rankSkills(query, skills, options = {}) {
       points += (inName ? 2 : 0) + (inDesc ? 1 : 0);
     }
     if (`${name} ${desc}`.includes(q)) points += 2;
-    return { ...s, hits, score: Math.min(1, points / max) };
-  }).filter(s => s.hits > 0);
+    return { ...s, hits, score: Math.min(1, points / max), matchType: 'lexical' };
+  });
 
-  const all = scored.filter(s => s.hits === words.length);
-  const pool = all.length > 0 ? all : scored;
-  pool.sort((a, b) => b.hits - a.hits || b.score - a.score);
-  return pool.slice(0, limit);
+  const byScore = (a, b) => b.hits - a.hits || b.score - a.score;
+  const lexical = scored.filter(s => s.hits === words.length).sort(byScore);
+  if (lexical.length >= limit) return lexical.slice(0, limit);
+
+  const rest = scored.filter(s => s.hits < words.length);
+  let queryEmbedding = null;
+  try {
+    queryEmbedding = await embedText(query);
+  } catch {
+    // Model unavailable: fall back to partial word matches below.
+  }
+
+  let more;
+  if (queryEmbedding) {
+    more = rest
+      .filter(s => isValidEmbedding(s.descriptionEmbedding))
+      .map(s => ({ ...s, score: cosineSimilarity(queryEmbedding, s.descriptionEmbedding), matchType: 'semantic' }))
+      .filter(s => s.score > 0.15)
+      .sort((a, b) => b.score - a.score);
+  } else {
+    more = rest.filter(s => s.hits > 0).sort(byScore);
+  }
+  return [...lexical, ...more].slice(0, limit);
+}
+
+// Embeddings live in a local cache (~/.skillsync/search-cache.json), keyed by item id
+// and a hash of name + description, so they never touch the shared repo.
+async function ensureEmbeddings(skills) {
+  const cache = (await fs.readJson(SEARCH_CACHE).catch(() => null)) || {};
+  if (cache.model !== MODEL_INFO.id) { cache.model = MODEL_INFO.id; cache.items = {}; }
+  cache.items = cache.items || {};
+  const hashOf = (s) => createHash('sha1').update(`${s.name}\n${s.description}`).digest('hex');
+
+  const missing = [];
+  for (const s of skills) {
+    if (!s.description) continue;
+    const hit = cache.items[s.key];
+    if (hit && hit.h === hashOf(s) && isValidEmbedding(hit.v)) s.descriptionEmbedding = hit.v;
+    else missing.push(s);
+  }
+  if (missing.length === 0) return;
+
+  // Static log lines, not an ora spinner: a spinner running during the model load can
+  // deadlock under a pty (CI, expect, some terminals).
+  log.dim(`Indexing ${missing.length} item${missing.length === 1 ? '' : 's'} for search (first run downloads a ~25MB model)...`);
+  for (const s of missing) {
+    try {
+      s.descriptionEmbedding = await embedText(`${s.name}: ${s.description}`);
+      cache.items[s.key] = { h: hashOf(s), v: s.descriptionEmbedding };
+    } catch {
+      log.warn('Search model failed to load; using word matching only.');
+      return;
+    }
+  }
+  await fs.outputJson(SEARCH_CACHE, cache).catch(() => {});
 }
 
 function formatRow(hit) {
   const score = chalk.dim(hit.score.toFixed(2));
   const name = chalk.cyan(hit.name.padEnd(28));
   const desc = (hit.description || '').slice(0, 80);
+  const tag = hit.matchType === 'semantic' ? chalk.yellow('sem') : chalk.green('lex');
   const local = hit.localOnly ? chalk.magenta(' not shared') : '';
-  return `${name} ${score}${local}  ${chalk.dim(desc)}`;
+  return `${name} ${score} ${chalk.dim('[' + tag + ']')}${local}  ${chalk.dim(desc)}`;
 }
 
 function collectSkills(registry) {
@@ -95,11 +151,12 @@ async function collectLocalOnly(registry) {
 }
 
 async function runInteractive(skills) {
+  await ensureEmbeddings(skills);
   try {
     const selected = await inquirerSearch({
       message: 'Find a skill (type to search, enter to select, esc to cancel)',
       source: async (input) => {
-        const hits = rankSkills(input || '', skills);
+        const hits = await rankSkills(input || '', skills);
         return hits.map(h => ({
           name: formatRow(h),
           value: h.key,
@@ -178,7 +235,8 @@ async function chooseAction(skill) {
 }
 
 async function runBatch(query, skills, options) {
-  const hits = rankSkills(query, skills, { limit: options.limit || DEFAULT_LIMIT });
+  await ensureEmbeddings(skills);
+  const hits = await rankSkills(query, skills, { limit: options.limit || DEFAULT_LIMIT });
 
   if (hits.length === 0) {
     log.info(`No matches for "${query}".`);

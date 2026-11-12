@@ -21,7 +21,7 @@ All notable changes to `skillsync-team`.
 - **The auto-sync hook runs `skillsync hook-pull`.** It no longer overwrites items with local edits, applies the subagent validation and repo policy, records merge bases, and skips unsubscribed items. Run `skillsync link` again to install the new hook.
 - **`push --all` pushes only items that are already shared.** Add `--new` to also publish never-shared items.
 - **`archive` is local.** The shared copy stays (use `remove` to delete it for everyone). Archive unsubscribes the item on this machine; `unarchive` subscribes it again. `archive -m` is removed.
-- **Search ranks by words.** The local model (`@huggingface/transformers`, about 470 MB installed) is removed; the install is about 6 MB. `registry.json` no longer stores embeddings; existing ones are removed on the next write.
+- **Search embeddings are cached locally** in `~/.skillsync/search-cache.json` and rebuilt when a description changes. `registry.json` no longer stores them (existing ones are removed on the next write), so diffs stay small and search no longer leaves the clone with uncommitted changes. Lexical matches now require every query word; the semantic model fills the rest.
 - **`init` makes no commit.** Members are recorded on their first push.
 
 ### Fixed

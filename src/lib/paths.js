@@ -21,3 +21,4 @@ export const AGENTS_DIR = join(CLAUDE_DIR, 'agents');
 export const REPO_AGENTS_DIR = join(REPO_DIR, 'agents');
 export const ARCHIVE_AGENTS_DIR = join(SKILLSYNC_DIR, 'archive-agents');
 export const POLICY_FILENAME = 'skillsync.policy.json';
+export const SEARCH_CACHE = join(SKILLSYNC_DIR, 'search-cache.json');

@@ -229,7 +229,7 @@ program
   .command('search')
   .argument('[query]', 'Search query (omit for interactive search bar)')
   .option('-n, --limit <n>', 'Max results in batch mode (default 8)', (v) => parseInt(v, 10))
-  .description('Search shared and local skills, then push, pull or diff the one you pick')
+  .description('Semantic search across shared and local skills, then push, pull or diff the one you pick')
   .action(wrapAction(async (query, options) => {
     const { searchCmd } = await import('./commands/search.js');
     await searchCmd(query, options);

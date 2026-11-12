@@ -6,7 +6,8 @@ import { readRegistry, writeRegistry } from '../lib/registry.js';
 import { embedText, cosineSimilarity, isValidEmbedding } from '../lib/semantic.js';
 import { log } from '../lib/logger.js';
 import { SkillSyncError } from '../lib/errors.js';
-import { KINDS, section } from '../lib/items.js';
+import { KINDS, section, listLocalItems } from '../lib/items.js';
+import { pullLatest } from '../lib/git.js';
 
 const DEFAULT_LIMIT = 8;
 
@@ -69,7 +70,8 @@ function formatRow(hit) {
   const name = chalk.cyan(hit.name.padEnd(28));
   const desc = (hit.description || '').slice(0, 80);
   const tag = hit.matchType === 'lexical' ? chalk.green('lex') : chalk.yellow('sem');
-  return `${name} ${score} ${chalk.dim('[' + tag + ']')}  ${chalk.dim(desc)}`;
+  const local = hit.localOnly ? chalk.magenta(' not shared') : '';
+  return `${name} ${score} ${chalk.dim('[' + tag + ']')}${local}  ${chalk.dim(desc)}`;
 }
 
 function collectSkills(registry) {
@@ -95,13 +97,32 @@ function collectSkills(registry) {
   return out;
 }
 
+// Local skills and subagents that were never pushed, so "find it, push it" works.
+async function collectLocalOnly(registry) {
+  const out = [];
+  for (const item of await listLocalItems()) {
+    if (section(registry, item.kind)[item.name]) continue;
+    out.push({
+      key: item.id,
+      regKey: item.name,
+      kind: item.kind,
+      name: item.id,
+      description: item.metadata?.description || '',
+      version: item.metadata?.version,
+      pushedBy: 'you (not shared yet)',
+      localOnly: true,
+    });
+  }
+  return out;
+}
+
 // Lazy-generate embeddings for skills that don't have one yet.
 // Called once per `skillsync search` invocation.
 // NOTE: deliberately uses a static log line, NOT an ora spinner — an animated
 // spinner running concurrently with the transformers model load floods the
 // stdout buffer and can deadlock under a pty (CI, `expect`, some terminals).
 async function ensureEmbeddings(skills) {
-  const missing = skills.filter(s => !isValidEmbedding(s.descriptionEmbedding) && s.description);
+  const missing = skills.filter(s => !s.localOnly && !isValidEmbedding(s.descriptionEmbedding) && s.description);
   if (missing.length === 0) return { skills, generated: 0 };
 
   log.dim(`Generating embeddings for ${missing.length} skill${missing.length === 1 ? '' : 's'}...`);
@@ -187,7 +208,8 @@ async function chooseAction(skill) {
     && await kind.checksum(kind.localPath(regKey)) === await kind.checksum(kind.repoPath(regKey));
 
   const choices = [];
-  if (!local) choices.push({ name: 'Pull (install it locally)', value: 'pull' });
+  if (skill.localOnly) choices.push({ name: 'Push (share it with the team)', value: 'push' });
+  else if (!local) choices.push({ name: 'Pull (install it locally)', value: 'pull' });
   else if (!same) {
     choices.push({ name: 'Push my local copy (merges if a teammate changed it)', value: 'push' });
     choices.push({ name: 'Pull the shared version (replaces mine, backed up first)', value: 'pull' });
@@ -210,7 +232,7 @@ async function chooseAction(skill) {
     log.newline();
     if (action === 'diff') {
       const { diff } = await import('./diff.js');
-      await diff(key, {});
+      await diff(key, { noPager: true });
       log.newline();
       continue;
     }
@@ -237,19 +259,45 @@ async function runBatch(query, skills, registry, options) {
     return;
   }
 
-  log.header(`Matches for "${query}":`);
-  for (const hit of hits) {
-    log.plain(`  ${formatRow(hit)}`);
+  if (!isInteractive()) {
+    log.header(`Matches for "${query}":`);
+    for (const hit of hits) {
+      log.plain(`  ${formatRow(hit)}`);
+    }
+    return;
+  }
+
+  let selected;
+  try {
+    selected = await select({
+      message: `Matches for "${query}" (enter to select, esc to cancel)`,
+      choices: hits.map(h => ({ name: formatRow(h), value: h.key })),
+    });
+  } catch (err) {
+    if (err.name === 'ExitPromptError') return;
+    throw err;
+  }
+  showSelected(skills, selected);
+  await chooseAction(skills.find(s => s.key === selected));
+}
+
+// Fetch the shared repo first so the action menu compares against what the team has now.
+async function refresh() {
+  try {
+    await pullLatest();
+  } catch (err) {
+    log.warn(`Could not pull the shared repo (${err.message}); showing the last fetched state.`);
   }
 }
 
 export async function searchCmd(query, options = {}) {
   await readConfig();
+  if (isInteractive()) await refresh();
   const registry = await readRegistry();
-  const skills = collectSkills(registry);
+  const skills = [...collectSkills(registry), ...await collectLocalOnly(registry)];
 
   if (skills.length === 0) {
-    log.info('No skills in the registry yet. Push one with: skillsync push <name>');
+    log.info('No skills found, shared or local. Push one with: skillsync push <name>');
     return;
   }
 

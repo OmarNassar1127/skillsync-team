@@ -13,7 +13,7 @@ import { getGit } from './git.js';
 import { readConfig, updateConfig } from './config.js';
 import { parseFrontmatter } from './frontmatter.js';
 
-export const CONFLICT_RE = /^<{7} yours/m;
+export const CONFLICT_RE = /^(<{7} yours|>{7} theirs)/m;
 
 // Repo-relative path of an item: "skills/<name>" or "agents/<name>.md".
 function relPath(kind, name) {
@@ -65,7 +65,8 @@ function versionOf(snapshot, kind) {
   }
 }
 
-// The base snapshot for a three-way merge, or null when no common ancestor is known.
+// { snap, recorded } for a three-way merge, or null when no common ancestor is known.
+// recorded=false means the base was guessed from the version number.
 export async function findBase(kind, name, id, localVersion) {
   const g = getGit();
   const config = await readConfig();
@@ -73,7 +74,7 @@ export async function findBase(kind, name, id, localVersion) {
   if (recorded) {
     try {
       const snap = await snapshotAt(recorded, kind, name);
-      if (Object.keys(snap).length > 0) return snap;
+      if (Object.keys(snap).length > 0) return { snap, recorded: true };
     } catch {
       // Commit gone (force-push) or item absent there: fall through to the heuristic.
     }
@@ -88,7 +89,7 @@ export async function findBase(kind, name, id, localVersion) {
   for (const sha of shas) {
     try {
       const snap = await snapshotAt(sha, kind, name);
-      if (versionOf(snap, kind) === String(localVersion)) return snap;
+      if (versionOf(snap, kind) === String(localVersion)) return { snap, recorded: false };
     } catch {
       // Item deleted in this commit; keep looking.
     }
@@ -128,26 +129,55 @@ function mergeFile(ours, base, theirs, theirsLabel) {
   }
 }
 
+const isBinary = (buf) => buf.includes(0);
+
 // Three-way merge of the repo version into the local item, in place.
-// Returns the files left with conflict markers.
+// Returns { conflicts, binary }: files left with conflict markers, and binary files
+// both sides changed (yours is kept for those).
 export async function mergeIntoLocal(kind, localPath, repoPath, base, theirsLabel) {
   const ours = await snapshotDisk(kind, localPath);
   const theirs = await snapshotDisk(kind, repoPath);
   const empty = Buffer.alloc(0);
   const conflicts = [];
+  const binary = [];
+  const destOf = (rel) => (kind.kind === 'agent' ? localPath : join(localPath, rel));
   for (const rel of new Set([...Object.keys(ours), ...Object.keys(theirs)])) {
+    const b = base?.[rel];
     let next;
-    if (!theirs[rel]) continue;                       // only yours: keep
-    if (!ours[rel]) next = theirs[rel];               // only theirs: take it
-    else if (ours[rel].equals(theirs[rel])) continue; // identical
-    else {
-      const m = mergeFile(ours[rel], base?.[rel] || empty, theirs[rel], theirsLabel);
+    if (!theirs[rel]) {
+      // They deleted it and you did not touch it: delete. Otherwise keep yours.
+      if (b && b.equals(ours[rel])) await fs.remove(destOf(rel));
+      continue;
+    }
+    if (!ours[rel]) {
+      if (b && b.equals(theirs[rel])) continue; // you deleted it, they did not touch it
+      next = theirs[rel];
+    } else if (ours[rel].equals(theirs[rel])) continue;
+    else if (b && b.equals(ours[rel])) next = theirs[rel];   // only they changed it
+    else if (b && b.equals(theirs[rel])) continue;           // only you changed it
+    else if (isBinary(ours[rel]) || isBinary(theirs[rel]) || (b && isBinary(b))) {
+      binary.push(rel);
+      continue;
+    } else {
+      const m = mergeFile(ours[rel], b || empty, theirs[rel], theirsLabel);
       next = m.content;
       if (m.conflicted) conflicts.push(rel);
     }
-    const dest = kind.kind === 'agent' ? localPath : join(localPath, rel);
-    await fs.ensureDir(dirname(dest));
-    await fs.writeFile(dest, next);
+    await fs.ensureDir(dirname(destOf(rel)));
+    await fs.writeFile(destOf(rel), next);
   }
-  return conflicts;
+  return { conflicts, binary };
+}
+
+// Write a snapshot to a temp location shaped like the item (dir for skills, file for
+// subagents), for git diff. Caller removes the returned dir.
+export async function materialize(kind, name, snap) {
+  const dir = await fs.mkdtemp(join(os.tmpdir(), 'skillsync-base-'));
+  const root = kind.kind === 'agent' ? dir : join(dir, name);
+  for (const [rel, buf] of Object.entries(snap)) {
+    const dest = join(root, rel);
+    await fs.ensureDir(dirname(dest));
+    await fs.writeFile(dest, buf);
+  }
+  return { dir, path: kind.kind === 'agent' ? join(dir, Object.keys(snap)[0]) : root };
 }

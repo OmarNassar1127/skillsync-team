@@ -5,11 +5,12 @@ import { readConfig } from '../lib/config.js';
 import { log } from '../lib/logger.js';
 import { parseSelector, notFound, invalidNameError } from '../lib/items.js';
 
-function runGitDiff(srcDir, dstDir) {
+// pager: false inside push prompts, so the diff does not stop in `less` mid-flow.
+export function runGitDiff(srcDir, dstDir, { pager = true } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(
       'git',
-      ['diff', '--no-index', '--color=always', srcDir, dstDir],
+      [...(pager ? [] : ['--no-pager']), 'diff', '--no-index', '--color=always', srcDir, dstDir],
       { stdio: 'inherit' }
     );
     child.on('error', reject);
@@ -71,7 +72,7 @@ export async function diff(skillName, options) {
   log.header(`${id} — ${direction}`);
 
   const [src, dst] = options.pull ? [localPath, repoPath] : [repoPath, localPath];
-  const code = await runGitDiff(src, dst);
+  const code = await runGitDiff(src, dst, { pager: !options.noPager });
 
   if (code === 0) {
     log.newline();

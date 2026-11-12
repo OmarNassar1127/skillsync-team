@@ -6,7 +6,7 @@ You and your team use [Claudeception](https://github.com/OmarNassar1127/Claudece
 
 ## What's new in 3.3
 
-- **Act from search.** Pick a result in `skillsync search` and choose Push, Pull or Show diff from a menu.
+- **Act from search.** Pick a result in `skillsync search` (with or without a query) and choose Push, Pull or Show diff. Search pulls the shared repo first and also lists your local skills that are not shared yet.
 - **Push merges instead of overwriting.** When a teammate pushed a newer version of an item you also changed, `skillsync push` offers a three-way merge, a diff, overwrite or skip. See [Conflict Handling](#conflict-handling).
 
 ## What's new in 3.2
@@ -331,14 +331,15 @@ You can also exclude skills permanently:
 
 When a teammate pushed a version of an item after you last synced it, `skillsync push` does not overwrite it. In a terminal it asks:
 
-1. **Merge their changes into mine, then push.** A three-way merge (`git merge-file`) against the version you last synced. A clean merge is pushed. A conflict writes `<<<<<<< yours` / `>>>>>>> theirs` blocks into your local copy and pushes nothing. Fix the blocks, then push again. `push` refuses files that still contain conflict markers.
-2. **Show the diff** (theirs → mine).
-3. **Overwrite** their version with yours.
-4. **Skip** the item.
+1. **Merge their changes into mine.** A three-way merge (`git merge-file`) against the version you last synced. Deletions on either side carry over. After a clean merge, SkillSync shows the result against theirs and asks before it pushes. A conflict writes `<<<<<<< yours` / `>>>>>>> theirs` blocks into your local copy and pushes nothing. Fix the blocks, then run `push` again: it does not ask to merge a second time. `push` refuses files that still contain conflict markers. A binary file changed on both sides keeps your copy and prints the path of theirs.
+2. **Show what they changed** since your last sync.
+3. **Show the diff** (theirs → mine).
+4. **Overwrite** their version with yours.
+5. **Skip** the item.
 
 Your local copy is backed up to `~/.skillsync/backups/` before a merge. Without a terminal (or with `--all` in a script), `push` stops with an error for that item. Pass `--overwrite` to replace their version.
 
-SkillSync records the repo commit of each item you push or pull in `config.json` (`bases`). For items synced before 3.3, the base is the newest commit with the same version as your local copy.
+SkillSync records the repo commit of each item you push or pull in `config.json` (`bases`). For items synced before 3.3, the base is the newest commit with the same version as your local copy, and `push` asks whenever someone else pushed last.
 
 ### Pull
 

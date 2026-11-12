@@ -18,9 +18,9 @@ import { embedText } from '../lib/semantic.js';
 import { readPolicy } from '../lib/policy.js';
 import { parseSelector, section, notFound, nounFor, listLocalItems } from '../lib/items.js';
 import { ignoredSet } from './ignore.js';
-import { diff } from './diff.js';
+import { diff, runGitDiff } from './diff.js';
 import { select } from '@inquirer/prompts';
-import { findBase, snapshotDisk, sameSnapshot, mergeIntoLocal, hasConflictMarkers, recordBases } from '../lib/merge.js';
+import { findBase, snapshotDisk, sameSnapshot, mergeIntoLocal, hasConflictMarkers, recordBases, materialize } from '../lib/merge.js';
 
 const VALID_BUMP_LEVELS = new Set(['patch', 'minor', 'major', 'none']);
 
@@ -99,7 +99,10 @@ async function guardDivergence({ kind, name, id, itemPath, metadata, existing, c
   if (sameSnapshot(theirs, await snapshotDisk(kind, itemPath))) return 'ok';
 
   const base = await findBase(kind, name, id, metadata.version);
-  const theyMoved = base ? !sameSnapshot(base, theirs) : existing.pushedBy !== config.author;
+  // A guessed base cannot prove they did not move, so a guess plus another pusher prompts.
+  const theyMoved = base
+    ? !sameSnapshot(base.snap, theirs) || (!base.recorded && existing.pushedBy !== config.author)
+    : existing.pushedBy !== config.author;
   if (!theyMoved) return 'ok';
 
   const who = existing.pushedBy || 'someone';
@@ -113,29 +116,52 @@ async function guardDivergence({ kind, name, id, itemPath, metadata, existing, c
   log.warn(`${id}: ${who} pushed v${existing.skillVersion} since you last synced it.`);
   if (!base) log.dim('  No common ancestor found, so every differing block will show as a conflict.');
   for (;;) {
-    const choice = await promptSelect({
-      message: `How do you want to push ${id}?`,
-      choices: [
-        { name: 'Merge their changes into mine, then push', value: 'merge' },
-        { name: 'Show the diff (theirs → mine)', value: 'diff' },
-        { name: `Overwrite ${who}'s version with mine`, value: 'overwrite' },
-        { name: 'Skip this one', value: 'skip' },
-      ],
-    });
-    if (choice === 'diff') { await diff(id, {}); continue; }
+    const choices = [{ name: 'Merge their changes into mine', value: 'merge' }];
+    if (base) choices.push({ name: `Show what ${who} changed since my last sync`, value: 'theirs' });
+    choices.push(
+      { name: 'Show the diff (theirs → mine)', value: 'diff' },
+      { name: `Overwrite ${who}'s version with mine`, value: 'overwrite' },
+      { name: 'Skip this one', value: 'skip' },
+    );
+    const choice = await promptSelect({ message: `How do you want to push ${id}?`, choices });
+    if (choice === 'diff') { await diff(id, { noPager: true }); continue; }
+    if (choice === 'theirs') {
+      const tmp = await materialize(kind, name, base.snap);
+      try { await runGitDiff(tmp.path, repoPath, { pager: false }); } finally { await fs.remove(tmp.dir); }
+      continue;
+    }
     if (choice === 'overwrite') return 'ok';
     if (choice === 'skip') return 'skip';
 
     const backupPath = await kind.backup(name);
-    const conflicts = await mergeIntoLocal(kind, itemPath, repoPath, base, `theirs (${who})`);
-    if (conflicts.length > 0) {
+    let result;
+    try {
+      result = await mergeIntoLocal(kind, itemPath, repoPath, base?.snap, `theirs (${who})`);
+    } catch (err) {
+      throw new SkillSyncError(`merge failed: ${err.message}. Your pre-merge copy: ${backupPath}`, 'Restore it from the backup if needed.');
+    }
+    // Their version is now part of your copy, so it is the new base.
+    await recordBases([id]);
+    if (result.binary.length > 0) {
+      log.warn(`  Binary files changed on both sides, kept yours: ${result.binary.join(', ')}. Theirs: ${repoPath}`);
+    }
+    if (result.conflicts.length > 0) {
       throw new SkillSyncError(
-        `merged with conflicts in ${conflicts.join(', ')}, nothing pushed. Edit the <<<<<<< yours / >>>>>>> blocks in ${itemPath}, then push again. Pre-merge copy: ${backupPath}`,
+        `merged with conflicts in ${result.conflicts.join(', ')}, nothing pushed. Edit the <<<<<<< yours / >>>>>>> theirs blocks in ${itemPath}, then push again. Pre-merge copy: ${backupPath}`,
         'Resolve the conflicts, then push again.'
       );
     }
     log.success(`${id}: merged ${who}'s changes cleanly (backup: ${backupPath})`);
-    return 'merged';
+    log.dim('  Merged result compared with theirs:');
+    await diff(id, { noPager: true });
+    const go = await promptSelect({
+      message: `Push the merged ${id}?`,
+      choices: [
+        { name: 'Push it', value: 'push' },
+        { name: 'Stop here (the merged copy stays local)', value: 'skip' },
+      ],
+    });
+    return go === 'push' ? 'merged' : 'skip';
   }
 }
 

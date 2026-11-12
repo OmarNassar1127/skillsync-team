@@ -8,11 +8,15 @@ All notable changes to `skillsync-team`.
 
 ### New: actions in `skillsync search`
 
-After you select a result, a menu offers Push my local copy, Pull the shared version (backed up first), Show diff, or Cancel. Items not installed locally offer Pull only.
+After you select a result, a menu offers Push my local copy, Pull the shared version (backed up first), Show diff, or Cancel. Items not installed locally offer Pull only. Local items that were never pushed show as "not shared" and offer Push. In a terminal, `skillsync search <query>` opens the same menu over its matches. Interactive search pulls the shared repo first.
 
 ### Changed: `skillsync push` no longer overwrites a teammate's newer version
 
-When the shared version changed since you last synced the item, `push` offers merge, diff, overwrite or skip. Merge is a three-way `git merge-file` against the commit you last synced; conflicts are written as markers into your local copy and nothing is pushed. `push` refuses items with conflict markers. Non-interactive pushes stop with an error for that item; `--overwrite` restores the old behaviour. The synced commit per item is stored in `config.json` under `bases`.
+When the shared version changed since you last synced the item, `push` offers merge, diff, overwrite or skip. Merge is a three-way `git merge-file` against the commit you last synced, carries deletions from either side, and shows the merged result before asking to push. Conflicts are written as markers into your local copy and nothing is pushed; after you fix them, `push` goes through without asking again. `push` refuses items with conflict markers. Binary files changed on both sides keep your copy.
+
+### Fixed
+
+- A file deleted from a local skill is now deleted from the shared repo on push. Before, it stayed in the repo. Non-interactive pushes stop with an error for that item; `--overwrite` restores the old behaviour. The synced commit per item is stored in `config.json` under `bases`.
 
 ## [3.2.0] — 2026-11-05
 

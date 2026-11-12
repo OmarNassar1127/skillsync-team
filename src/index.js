@@ -87,6 +87,7 @@ program
   .option('-f, --force', 'Push even if skill is in exclude list')
   .option('-m, --message <msg>', 'Custom commit message')
   .option('-b, --bump <level>', 'Auto-bump level when content changed: patch | minor | major | none', 'patch')
+  .option('--overwrite', "Replace a teammate's newer version without merging")
   .description('Push local skill(s) to the shared repository')
   .action(wrapAction(async (skillName, options) => {
     const { push } = await import('./commands/push.js');

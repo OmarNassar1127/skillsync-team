@@ -1,6 +1,6 @@
 {
   "name": "skillsync-team",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "description": "Git-native skill and subagent sharing for Claude Code teams. Read-only CI mode, repo tool policy, semantic search, archive lifecycle, interactive picker, auto version bump, tab completion.",
   "type": "module",
   "bin": {

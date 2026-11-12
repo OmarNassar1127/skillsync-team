@@ -18,6 +18,9 @@ import { embedText } from '../lib/semantic.js';
 import { readPolicy } from '../lib/policy.js';
 import { parseSelector, section, notFound, nounFor, listLocalItems } from '../lib/items.js';
 import { ignoredSet } from './ignore.js';
+import { diff } from './diff.js';
+import { select } from '@inquirer/prompts';
+import { findBase, snapshotDisk, sameSnapshot, mergeIntoLocal, hasConflictMarkers, recordBases } from '../lib/merge.js';
 
 const VALID_BUMP_LEVELS = new Set(['patch', 'minor', 'major', 'none']);
 
@@ -88,6 +91,67 @@ async function policyFor(kind, cache) {
   return cache.policy;
 }
 
+// Returns 'ok' (no one else changed it, or overwrite chosen), 'merged', or 'skip'.
+async function guardDivergence({ kind, name, id, itemPath, metadata, existing, config }) {
+  const repoPath = kind.repoPath(name);
+  if (!await fs.pathExists(repoPath)) return 'ok';
+  const theirs = await snapshotDisk(kind, repoPath);
+  if (sameSnapshot(theirs, await snapshotDisk(kind, itemPath))) return 'ok';
+
+  const base = await findBase(kind, name, id, metadata.version);
+  const theyMoved = base ? !sameSnapshot(base, theirs) : existing.pushedBy !== config.author;
+  if (!theyMoved) return 'ok';
+
+  const who = existing.pushedBy || 'someone';
+  if (!isInteractive()) {
+    throw new SkillSyncError(
+      `${id} was changed by ${who} (v${existing.skillVersion}) since you last synced it.`,
+      `Run "skillsync push ${id}" in a terminal to merge, or pass --overwrite to replace their version.`
+    );
+  }
+
+  log.warn(`${id}: ${who} pushed v${existing.skillVersion} since you last synced it.`);
+  if (!base) log.dim('  No common ancestor found, so every differing block will show as a conflict.');
+  for (;;) {
+    const choice = await promptSelect({
+      message: `How do you want to push ${id}?`,
+      choices: [
+        { name: 'Merge their changes into mine, then push', value: 'merge' },
+        { name: 'Show the diff (theirs → mine)', value: 'diff' },
+        { name: `Overwrite ${who}'s version with mine`, value: 'overwrite' },
+        { name: 'Skip this one', value: 'skip' },
+      ],
+    });
+    if (choice === 'diff') { await diff(id, {}); continue; }
+    if (choice === 'overwrite') return 'ok';
+    if (choice === 'skip') return 'skip';
+
+    const backupPath = await kind.backup(name);
+    const conflicts = await mergeIntoLocal(kind, itemPath, repoPath, base, `theirs (${who})`);
+    if (conflicts.length > 0) {
+      throw new SkillSyncError(
+        `merged with conflicts in ${conflicts.join(', ')}, nothing pushed. Edit the <<<<<<< yours / >>>>>>> blocks in ${itemPath}, then push again. Pre-merge copy: ${backupPath}`,
+        'Resolve the conflicts, then push again.'
+      );
+    }
+    log.success(`${id}: merged ${who}'s changes cleanly (backup: ${backupPath})`);
+    return 'merged';
+  }
+}
+
+async function promptSelect(opts) {
+  try {
+    return await select(opts);
+  } catch (err) {
+    if (err.name === 'ExitPromptError') return 'skip';
+    throw err;
+  }
+}
+
+function isInteractive() {
+  return process.stdin.isTTY && process.stdout.isTTY;
+}
+
 async function pushOne(id, options, registry, config, bumpLevel, cache) {
   const { kind, name } = parseSelector(id);
   kind.validateName(name);
@@ -116,12 +180,31 @@ async function pushOne(id, options, registry, config, bumpLevel, cache) {
     log.warn(`${id}: ${w}`);
   }
 
+  const markers = await hasConflictMarkers(kind, itemPath);
+  if (markers.length > 0) {
+    throw new SkillSyncError(
+      `${id} still has merge conflict markers in: ${markers.join(', ')}`,
+      `Resolve the <<<<<<< yours / >>>>>>> blocks in ${itemPath}, then push again.`
+    );
+  }
+
   let metadata = kind.metadata(itemPath);
   let checksum = await kind.checksum(itemPath);
   const existing = section(registry, kind)[name];
 
   if (existing && existing.checksum === checksum) {
     return { skillName: id, status: 'unchanged' };
+  }
+
+  // A teammate pushed a version you never synced: merge, overwrite, or skip.
+  if (existing && !options.overwrite) {
+    const outcome = await guardDivergence({ kind, name, id, itemPath, metadata, existing, config });
+    if (outcome === 'skip') return { skillName: id, status: 'skipped' };
+    if (outcome === 'merged') {
+      metadata = kind.metadata(itemPath);
+      checksum = await kind.checksum(itemPath);
+      if (existing.checksum === checksum) return { skillName: id, status: 'unchanged' };
+    }
   }
 
   let bumpInfo = null;
@@ -242,6 +325,10 @@ export async function push(skillNameArg, options) {
         log.dim(`  · ${name} — already up to date`);
         continue;
       }
+      if (result.status === 'skipped') {
+        log.dim(`  · ${name} — skipped`);
+        continue;
+      }
 
       if (result.bumpInfo) {
         log.plain(
@@ -264,8 +351,9 @@ export async function push(skillNameArg, options) {
     }
   }
 
-  const changed = results.filter(r => r.status !== 'unchanged');
+  const changed = results.filter(r => r.status !== 'unchanged' && r.status !== 'skipped');
   if (changed.length === 0) {
+    await recordBases(results.filter(r => r.status === 'unchanged').map(r => r.skillName));
     if (failures.length === 0) {
       log.success(`Nothing to push — all selected ${nounFor(skillNames, 2)} already up to date.`);
     } else {
@@ -296,6 +384,7 @@ export async function push(skillNameArg, options) {
     sPush.succeed('Nothing to push');
   }
 
+  await recordBases(results.filter(r => r.status !== 'skipped').map(r => r.skillName));
   await updateConfig({ lastPush: new Date().toISOString() });
 
   if (failures.length > 0) {

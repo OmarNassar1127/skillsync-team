@@ -2,6 +2,18 @@
 
 All notable changes to `skillsync-team`.
 
+## [3.3.0] — 2026-11-12
+
+> **Push and pull from search. Push merges instead of overwriting.**
+
+### New: actions in `skillsync search`
+
+After you select a result, a menu offers Push my local copy, Pull the shared version (backed up first), Show diff, or Cancel. Items not installed locally offer Pull only.
+
+### Changed: `skillsync push` no longer overwrites a teammate's newer version
+
+When the shared version changed since you last synced the item, `push` offers merge, diff, overwrite or skip. Merge is a three-way `git merge-file` against the commit you last synced; conflicts are written as markers into your local copy and nothing is pushed. `push` refuses items with conflict markers. Non-interactive pushes stop with an error for that item; `--overwrite` restores the old behaviour. The synced commit per item is stored in `config.json` under `bases`.
+
 ## [3.2.0] — 2026-11-05
 
 > **Subagents, read-only CI mode, repo policy, ignore.**

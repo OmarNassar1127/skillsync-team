@@ -4,6 +4,11 @@
 
 You and your team use [Claudeception](https://github.com/OmarNassar1127/Claudeception) to extract reusable skills from work sessions. But those skills are siloed on individual machines. SkillSync bridges the gap — a shared Git repo as the single source of truth, a CLI to push and pull, and an auto-sync hook so everyone stays current.
 
+## What's new in 3.3
+
+- **Act from search.** Pick a result in `skillsync search` and choose Push, Pull or Show diff from a menu.
+- **Push merges instead of overwriting.** When a teammate pushed a newer version of an item you also changed, `skillsync push` offers a three-way merge, a diff, overwrite or skip. See [Conflict Handling](#conflict-handling).
+
 ## What's new in 3.2
 
 - **Subagents.** SkillSync syncs `~/.claude/agents/<name>.md` files as well as skills. Address a subagent as `agent:<name>` in every command: `skillsync push agent:reviewer`, `skillsync diff agent:reviewer`. `skillsync pull` gets skills and subagents.
@@ -139,7 +144,7 @@ Now skills auto-pull at the start of each Claude Code session (1-hour cooldown).
 | `skillsync unarchive [skill]` | Restore an archived skill back to `~/.claude/skills/` |
 | `skillsync archived` | List archived skills with metadata |
 | `skillsync completion <shell>` | Print a tab-completion script for bash, zsh, or fish |
-| `skillsync search [query]` | Semantic search across all known skills (interactive if no query) |
+| `skillsync search [query]` | Semantic search across all known skills. With no query: interactive, then Push / Pull / Show diff for the selected item |
 | `skillsync ignore [items...]` | Hide unpushed items from the push picker. No name → picker. `--list`, `--remove <item>` |
 
 Every command that takes a skill name also takes `agent:<name>` for a subagent.
@@ -152,6 +157,7 @@ Every command that takes a skill name also takes `agent:<name>` for a subagent.
 | `-f, --force` | Push even if skill is in your exclude list |
 | `-m, --message <msg>` | Custom commit message |
 | `-b, --bump <level>` | Auto-bump level when content changed but version didn't: `patch` (default), `minor`, `major`, `none` |
+| `--overwrite` | Replace a teammate's newer version without merging |
 
 ### Pull flags
 
@@ -320,6 +326,21 @@ You can also exclude skills permanently:
 ```
 
 ## Conflict Handling
+
+### Push
+
+When a teammate pushed a version of an item after you last synced it, `skillsync push` does not overwrite it. In a terminal it asks:
+
+1. **Merge their changes into mine, then push.** A three-way merge (`git merge-file`) against the version you last synced. A clean merge is pushed. A conflict writes `<<<<<<< yours` / `>>>>>>> theirs` blocks into your local copy and pushes nothing. Fix the blocks, then push again. `push` refuses files that still contain conflict markers.
+2. **Show the diff** (theirs → mine).
+3. **Overwrite** their version with yours.
+4. **Skip** the item.
+
+Your local copy is backed up to `~/.skillsync/backups/` before a merge. Without a terminal (or with `--all` in a script), `push` stops with an error for that item. Pass `--overwrite` to replace their version.
+
+SkillSync records the repo commit of each item you push or pull in `config.json` (`bases`). For items synced before 3.3, the base is the newest commit with the same version as your local copy.
+
+### Pull
 
 When you pull and a skill has changed both locally and remotely:
 

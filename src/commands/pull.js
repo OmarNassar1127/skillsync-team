@@ -8,6 +8,7 @@ import { log, spinner } from '../lib/logger.js';
 import { pickSkillsToPull } from '../lib/picker.js';
 import { readPolicy } from '../lib/policy.js';
 import { KINDS, section, nounFor, parseSelector } from '../lib/items.js';
+import { recordBases } from '../lib/merge.js';
 
 function isInteractive() {
   return process.stdin.isTTY && process.stdout.isTTY;
@@ -147,6 +148,7 @@ export async function pull(options) {
     }
   }
 
+  await recordBases([...newApplied, ...updatedApplied].map(r => r.name));
   await updateConfig({ lastPull: new Date().toISOString() });
 
   log.newline();

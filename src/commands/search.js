@@ -1,4 +1,5 @@
-import { search as inquirerSearch } from '@inquirer/prompts';
+import fs from 'fs-extra';
+import { search as inquirerSearch, select } from '@inquirer/prompts';
 import chalk from 'chalk';
 import { readConfig } from '../lib/config.js';
 import { readRegistry, writeRegistry } from '../lib/registry.js';
@@ -159,6 +160,7 @@ async function runInteractive(skills, registry) {
 
     if (!selected) return;
     showSelected(skills, selected);
+    await chooseAction(skills.find(s => s.key === selected));
   } catch (err) {
     if (err.name === 'ExitPromptError') return;
     throw err;
@@ -174,12 +176,54 @@ function showSelected(skills, key) {
   log.newline();
   log.plain(`  ${skill.description}`);
   log.newline();
-  log.dim('Next steps:');
-  log.dim(`  skillsync diff ${skill.key}`);
-  log.dim(`  skillsync archive ${skill.key}`);
-  log.dim(skill.kind.kind === 'agent'
-    ? `  open ~/.claude/agents/${skill.regKey}.md`
-    : `  open ~/.claude/skills/${skill.key}/SKILL.md`);
+}
+
+// After picking a result: pull it, push your copy, or look at the diff first.
+async function chooseAction(skill) {
+  if (!skill) return;
+  const { kind, regKey, key } = skill;
+  const local = await fs.pathExists(kind.localPath(regKey));
+  const same = local && await fs.pathExists(kind.repoPath(regKey))
+    && await kind.checksum(kind.localPath(regKey)) === await kind.checksum(kind.repoPath(regKey));
+
+  const choices = [];
+  if (!local) choices.push({ name: 'Pull (install it locally)', value: 'pull' });
+  else if (!same) {
+    choices.push({ name: 'Push my local copy (merges if a teammate changed it)', value: 'push' });
+    choices.push({ name: 'Pull the shared version (replaces mine, backed up first)', value: 'pull' });
+    choices.push({ name: 'Show diff (shared → mine)', value: 'diff' });
+  }
+  if (choices.length === 0) {
+    log.dim('Your local copy matches the shared repo.');
+    return;
+  }
+  choices.push({ name: 'Cancel', value: 'cancel' });
+
+  for (;;) {
+    let action;
+    try {
+      action = await select({ message: `What do you want to do with ${key}?`, choices });
+    } catch (err) {
+      if (err.name === 'ExitPromptError') return;
+      throw err;
+    }
+    log.newline();
+    if (action === 'diff') {
+      const { diff } = await import('./diff.js');
+      await diff(key, {});
+      log.newline();
+      continue;
+    }
+    if (action === 'pull') {
+      const { pull } = await import('./pull.js');
+      return pull({ skill: key });
+    }
+    if (action === 'push') {
+      const { push } = await import('./push.js');
+      return push(key, { bump: 'patch' });
+    }
+    return;
+  }
 }
 
 async function runBatch(query, skills, registry, options) {

@@ -1,6 +1,7 @@
 // `skillsync hook-pull`: what the auto-sync hook runs. Quiet and non-interactive.
 // - installs new shared items and updates ones you have not edited since your last sync
 // - never touches an item with local edits (it says so instead)
+// - holds an update that drops your last change to the item (it says so instead)
 // - skips items you unsubscribed from (skillsync subscribe)
 // - applies the same subagent validation and repo policy as `skillsync pull`
 // - prints one line per change, e.g. "bob updated deploy-check 1.2.0 → 1.3.0"
@@ -10,7 +11,7 @@ import { pullLatest } from '../lib/git.js';
 import { readRegistry } from '../lib/registry.js';
 import { readPolicy } from '../lib/policy.js';
 import { KINDS, section } from '../lib/items.js';
-import { findBase, snapshotDisk, sameSnapshot, recordBases } from '../lib/merge.js';
+import { findBase, snapshotDisk, sameSnapshot, recordBases, lostChange } from '../lib/merge.js';
 import { agentRefusal } from './pull.js';
 import { unsubscribedSet } from './subscribe.js';
 
@@ -52,6 +53,11 @@ export async function hookPull() {
         const base = await findBase(kind, name, id, oldVersion);
         if (!base || !sameSnapshot(base.snap, local)) {
           edited.push(id);
+          continue;
+        }
+        const lost = await lostChange(kind, name);
+        if (lost) {
+          lines.push(`held ${id}: ${entry.pushedBy || 'someone'}'s version drops your change of ${lost.date}. Compare with skillsync diff ${id}; take it anyway with skillsync pull -s ${id}.`);
           continue;
         }
       }

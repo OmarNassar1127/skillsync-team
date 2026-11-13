@@ -2,6 +2,14 @@
 
 All notable changes to `skillsync-team`.
 
+## [3.3.1] — 2026-11-13
+
+> **Updates that undo your change are held.**
+
+### Fixed
+
+- **`pull` and the auto-sync hook hold an update that drops your last change to an item.** That happens when a teammate pushes from a copy older than your change, with SkillSync before 3.3.0 or with `push --overwrite`. The update is not installed and one line names the item, who pushed it and the date of your change. `skillsync pull -s <item>` takes it anyway. Your change is your newest commit to the item, found by your git email. `version:` and `date:` lines are ignored. A teammate who rewrote the lines you changed, or deleted a file you only edited, did that on purpose and is not held.
+
 ## [3.3.0] — 2026-11-12
 
 > **Push and pull from search, merge on push, plugin marketplace, pull requests, safer auto-sync.**

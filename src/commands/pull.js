@@ -8,7 +8,7 @@ import { log, spinner } from '../lib/logger.js';
 import { pickSkillsToPull } from '../lib/picker.js';
 import { readPolicy } from '../lib/policy.js';
 import { KINDS, section, nounFor, parseSelector } from '../lib/items.js';
-import { recordBases } from '../lib/merge.js';
+import { recordBases, lostChange } from '../lib/merge.js';
 import { unsubscribedSet } from './subscribe.js';
 
 function isInteractive() {
@@ -68,6 +68,7 @@ export async function pull(options) {
   const newRows = [];
   const updatedRows = [];
   const unchangedSkills = [];
+  const held = [];
   const unsubscribed = unsubscribedSet(config);
   let skippedUnsubscribed = 0;
 
@@ -101,8 +102,17 @@ export async function pull(options) {
       continue;
     }
 
+    if (wanted !== id) {
+      const lost = await lostChange(kind, name);
+      if (lost) { held.push({ id, who: entry.pushedBy, date: lost.date }); continue; }
+    }
+
     const ts = await kind.timestamps(repoPath);
     updatedRows.push({ ...row, status: 'updated', bornAt: ts.bornAt, newestMtime: ts.newestMtime });
+  }
+
+  for (const h of held) {
+    log.warn(`Held ${h.id}: ${h.who || 'someone'}'s version drops your change of ${h.date}. Compare with skillsync diff ${h.id}; take it anyway with skillsync pull -s ${h.id}.`);
   }
 
   const candidateRows = [...newRows, ...updatedRows].sort(
@@ -115,7 +125,7 @@ export async function pull(options) {
 
   if (candidateRows.length === 0) {
     await updateConfig({ lastPull: new Date().toISOString() });
-    log.success('Everything is up to date.');
+    log.success(held.length > 0 ? 'Nothing else to pull.' : 'Everything is up to date.');
     if (unchangedSkills.length > 0) {
       log.dim(`Unchanged: ${unchangedSkills.length} ${nounFor(unchangedSkills, 2)}`);
     }

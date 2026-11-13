@@ -219,6 +219,7 @@ SkillSync uses Git as the transport layer. No server, no database, no accounts â
 - `skillsync link` installs a Claude Code hook (`UserPromptSubmit`). Run it again after you update SkillSync.
 - On a prompt, at most once per hour, the hook runs `skillsync hook-pull`.
 - It installs new shared items and updates items that you did not change since your last sync. It does not change an item with local edits; it names the item instead.
+- It holds an update that drops your last change to an item, which happens when a teammate pushed from an older copy, and names it: `[SkillSync] held deploy-check: bob's version drops your change of 2026-11-12`. `skillsync pull` holds it too; `skillsync pull -s <item>` takes it anyway.
 - It applies the same subagent checks and repo policy as `skillsync pull`, and skips items you unsubscribed from.
 - It prints one line per change, for example `[SkillSync] bob updated deploy-check 1.2.0 â†’ 1.3.0`.
 - It never blocks your Claude Code session.

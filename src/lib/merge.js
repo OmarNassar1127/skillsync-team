@@ -169,6 +169,56 @@ export async function mergeIntoLocal(kind, localPath, repoPath, base, theirsLabe
   return { conflicts, binary };
 }
 
+// Frontmatter lines push rewrites on its own; a change to them alone is not "your change".
+const VOLATILE = /^(version|date):/;
+function stripVolatile(buf) {
+  if (!buf || isBinary(buf)) return buf;
+  const text = buf.toString('utf8');
+  const fm = text.match(/^---\r?\n[\s\S]*?\r?\n---(\r?\n|$)/);
+  if (!fm) return buf;
+  const kept = fm[0].split('\n').filter(l => !VOLATILE.test(l)).join('\n');
+  return Buffer.from(kept + text.slice(fm[0].length));
+}
+
+const same = (a, b) => (!a && !b) || (!!a && !!b && a.equals(b));
+
+// Your newest change to an item, when the shared version no longer has it: a teammate
+// pushed from a copy older than your change. Returns { sha, date } or null.
+// A teammate who rewrote the lines you changed (a merge conflict) or deleted a file you
+// only edited did that on purpose and is not reported.
+export async function lostChange(kind, name) {
+  const g = getGit();
+  const rel = relPath(kind, name);
+  let email;
+  try {
+    email = (await g.raw(['config', 'user.email'])).trim();
+  } catch {
+    return null;
+  }
+  if (!email) return null;
+  const mine = (await g.raw(['log', '-1', '--format=%H %cs', '--fixed-strings', `--author=<${email}>`, 'HEAD', '--', rel])).trim();
+  if (!mine) return null;
+  const [sha, date] = mine.split(' ');
+  if ((await g.raw(['log', '-1', '--format=%H', 'HEAD', '--', rel])).trim() === sha) return null;
+
+  const at = (rev) => snapshotAt(rev, kind, name).catch(() => ({}));
+  const [before, after, now] = await Promise.all([at(`${sha}^`), at(sha), at('HEAD')]);
+  for (const f of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const [b, m, n] = [before[f], after[f], now[f]].map(stripVolatile);
+    if (same(b, m) || same(n, m)) continue;
+    if (!m) { if (same(n, b)) return { sha, date }; continue; }   // you deleted it; it came back
+    if (!n) { if (!b) return { sha, date }; continue; }           // you added it; it is gone
+    if (!b) continue;                                             // you added it; edited since
+    if (isBinary(b) || isBinary(m) || isBinary(n)) {
+      if (same(n, b)) return { sha, date };
+      continue;
+    }
+    const r = mergeFile(n, b, m, 'yours');
+    if (!r.conflicted && !r.content.equals(n)) return { sha, date };
+  }
+  return null;
+}
+
 // Write a snapshot to a temp location shaped like the item (dir for skills, file for
 // subagents), for git diff. Caller removes the returned dir.
 export async function materialize(kind, name, snap) {

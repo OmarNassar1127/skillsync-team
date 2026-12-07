@@ -8,7 +8,7 @@ import { log, spinner } from '../lib/logger.js';
 import { pickSkillsToPull } from '../lib/picker.js';
 import { readPolicy } from '../lib/policy.js';
 import { KINDS, section, nounFor, parseSelector } from '../lib/items.js';
-import { recordBases, lostChange } from '../lib/merge.js';
+import { recordBases, lostChange, findBase, snapshotDisk, sameSnapshot, mergeIntoLocal } from '../lib/merge.js';
 import { unsubscribedSet } from './subscribe.js';
 
 function isInteractive() {
@@ -69,6 +69,9 @@ export async function pull(options) {
   const updatedRows = [];
   const unchangedSkills = [];
   const held = [];
+  const ahead = [];
+  const unknown = [];
+  const toMerge = [];
   const unsubscribed = unsubscribedSet(config);
   let skippedUnsubscribed = 0;
 
@@ -103,6 +106,16 @@ export async function pull(options) {
     }
 
     if (wanted !== id) {
+      // Edits you have not pushed are never overwritten (7 Dec 2026: one session's pull replaced four
+      // skills another session had just updated, keeping only a backup). Only you changed it: kept.
+      // Both changed: three-way merge, as push does. No known common version: held. `pull -s` takes theirs.
+      const base = await findBase(kind, name, id, kind.metadata(localPath).version);
+      if (!base) { unknown.push(id); continue; }
+      if (!sameSnapshot(base.snap, await snapshotDisk(kind, localPath))) {
+        if (sameSnapshot(base.snap, await snapshotDisk(kind, repoPath))) ahead.push(id);
+        else toMerge.push({ ...row, base: base.snap });
+        continue;
+      }
       const lost = await lostChange(kind, name);
       if (lost) { held.push({ id, who: entry.pushedBy, date: lost.date }); continue; }
     }
@@ -114,6 +127,26 @@ export async function pull(options) {
   for (const h of held) {
     log.warn(`Held ${h.id}: ${h.who || 'someone'}'s version drops your change of ${h.date}. Compare with skillsync diff ${h.id}; take it anyway with skillsync pull -s ${h.id}.`);
   }
+
+  for (const id of ahead) {
+    log.info(`Kept ${id}: you have edits the team does not have yet. Share them with skillsync push ${id}.`);
+  }
+  for (const id of unknown) {
+    log.warn(`Held ${id}: it differs from the shared copy and skillsync cannot tell which is newer. Compare with skillsync diff ${id}; share yours with skillsync push ${id}, or take theirs with skillsync pull -s ${id}.`);
+  }
+  const merged = [];
+  for (const row of toMerge) {
+    const backupPath = await row.kind.backup(row.itemName);
+    const result = await mergeIntoLocal(row.kind, row.kind.localPath(row.itemName), row.kind.repoPath(row.itemName), row.base, `theirs (${row.pushedBy || 'team'})`);
+    merged.push({ ...row, ...result, backupPath });
+    const left = [...result.conflicts, ...result.binary];
+    if (left.length > 0) {
+      log.warn(`Merged ${row.name} with conflicts in ${left.join(', ')}: fix the marked lines, then skillsync push ${row.name}. Your copy before the merge: ${backupPath}`);
+    } else {
+      log.success(`Merged ${row.name}: your edits plus ${row.pushedBy || 'the team'}'s update. Share it with skillsync push ${row.name}.`);
+    }
+  }
+  await recordBases(merged.map(r => r.name));
 
   const candidateRows = [...newRows, ...updatedRows].sort(
     (a, b) => effectiveSortTime(b) - effectiveSortTime(a)

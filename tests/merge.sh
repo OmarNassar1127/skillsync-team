@@ -117,7 +117,7 @@ node -e 'const f=process.argv[1];const c=require(f);delete c.bases;require("fs")
 echo "bob extra" >> "$(F bob)"
 ss bob push alpha
 check "divergence still detected" '[ $CODE -ne 0 ] && grep -q "changed by alice" <<<"$OUT"'
-ss bob pull --all
+ss bob pull -s alpha
 node -e 'const f=process.argv[1];const c=require(f);delete c.bases;require("fs").writeFileSync(f,JSON.stringify(c))' "$T/bob/.skillsync/config.json"
 sed -i '' 's/alice later/alice later, bob edit/' "$(F bob)"
 ss bob push alpha

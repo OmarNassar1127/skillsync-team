@@ -2,6 +2,14 @@
 
 All notable changes to `skillsync-team`.
 
+## [3.3.2] — 2026-12-07
+
+> **`pull` never overwrites edits you have not pushed.**
+
+### Fixed
+
+- **`pull` keeps or merges your unpushed edits instead of replacing them.** Before, `pull` replaced every local item that differed from the shared copy, your own unpushed edits included, and only kept a backup. Run without a terminal (from a Claude Code session) it took them all without asking: one session's pull wiped four skill updates another session had just written. Now, for an item you changed since your last sync: if only you changed it, your copy is kept and one line says to push it; if a teammate changed it too, the two are merged three-way like `push` does (`git merge-file` against the commit you last synced; conflicts are left as markers, with your pre-merge copy backed up); if no common version is known, it is held with a note. `skillsync pull -s <item>` still takes the shared copy over yours. The auto-sync hook already left edited items alone. Test: `tests/keep-local.sh`.
+
 ## [3.3.1] — 2026-11-13
 
 > **Updates that undo your change are held.**

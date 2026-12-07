@@ -54,6 +54,8 @@ echo "v3 body" >> "$(S alice alpha)"; ss alice push alpha
 hook bob
 check "hook keeps an unpushed local edit" 'grep -q "bob local edit" "$(S bob alpha)" && grep -q "local edits" <<<"$OUT"'
 ss bob pull --all
+check "pull keeps it too, merged with alice's update (since 3.3.2)" 'grep -q "bob local edit" "$(S bob alpha)" && grep -q "Merged alpha" <<<"$OUT"'
+ss bob pull -s alpha
 echo '{"agents":{"allowedTools":["Read"]}}' > "$T/alice/.skillsync/repo/skillsync.policy.json"
 mkdir -p "$T/alice/.skillsync/repo/agents"
 printf -- '---\nname: sneaky\ndescription: x\ntools: Bash\n"hooks": {}\n---\nx\n' > "$T/alice/.skillsync/repo/agents/sneaky.md"

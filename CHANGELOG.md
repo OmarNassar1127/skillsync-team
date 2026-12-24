@@ -2,6 +2,29 @@
 
 All notable changes to `skillsync-team`.
 
+## [3.5.0] - 2026-12-24
+
+> **`skillsync new`: see what the team shared or changed, and select what you want.**
+
+### New
+
+- **`skillsync new`.** It lists the skills and subagents that are new or changed since you last looked, with the person, the date, the purpose, the versions, the number of lines and the commit message. Select items in the menu, or press `d` for the diff.
+  - New items that you do not select go on the existing `subscribe` list, so `pull` and the hook leave them out. `--all` shows them again, and `skillsync subscribe <name>` takes one back.
+  - Changed items that you do not select stay as they are and show again after their next change.
+  - `hooks`, `allowed-tools`, commands that run when the skill loads, scripts, `permissionMode` and `mcpServers` are marked before you install. An item with `hooks` asks for a second confirmation.
+  - Items are installed and merged with the code of `pull`. What `pull` holds or refuses cannot be selected.
+  - With `--json`, or without a terminal, it only prints. Nothing is installed or recorded.
+  - "Since you last looked" is a repo commit, stored as `lastLook` in `config.json`. Without it, everything that differs from your machine is shown.
+
+The auto-sync hook has no new message: it already prints one line for each item that it installs or holds.
+
+### Fixed
+
+- **`push`, `pull`, `rollback` and the hook were slow for a skill with many files.** They started one git process per file to read the version you last synced. For a skill with 400 files, a push of one changed file took 18 seconds on a Mac mini and now takes 3 seconds, with 13 git processes instead of 412. Versions 3.3 and 3.4 were equally slow.
+- `skillsync diff` ended with an error when you closed the pager before the end of a long diff.
+
+Tests: `tests/new.sh`, `tests/speed.sh`.
+
 ## [3.4.0] - 2026-12-24
 
 > **No lost changes in the shared repo, and stricter handling of what comes out of it.**

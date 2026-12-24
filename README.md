@@ -212,7 +212,7 @@ The shared repo contains `skills/`, `agents/`, and three generated files: `regis
     SKILLSYNC_REPO: ${{ secrets.SKILLSYNC_REPO }}
     SKILLSYNC_TOKEN: ${{ secrets.SKILLSYNC_READ_TOKEN }}
     SKILLSYNC_ONLY: my-skill,another-skill,agent:my-reviewer
-  run: npx skillsync-team@3.4.0 pull --ci --ref v1.4.0
+  run: npx skillsync-team@3.5.0 pull --ci --ref v1.4.0
 ```
 
 Use `npx skillsync-team`, not `npx skillsync`. On npm, `skillsync` is a different package.

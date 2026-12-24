@@ -92,6 +92,7 @@ export async function init(repoUrl, options) {
     excludeSkills: existing.excludeSkills || [],
     ignore: existing.ignore || [],
     autoSync: existing.autoSync || false,
+    askNew: existing.askNew || false,
     lastPull: new Date().toISOString(),
     lastPush: null,
   });

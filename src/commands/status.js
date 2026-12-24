@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import chalk from 'chalk';
 import { readConfig } from '../lib/config.js';
 import { readRegistry } from '../lib/registry.js';
+import { isHookInstalled } from '../lib/hooks.js';
 import { log } from '../lib/logger.js';
 import { KINDS, section, listLocalItems, nounFor } from '../lib/items.js';
 
@@ -75,6 +76,9 @@ export async function status() {
     : 'never';
 
   log.header(`Status (last pull: ${lastPull})`);
+  // With a settings.json that cannot be read, Claude Code does not run the hook either.
+  if (!await isHookInstalled().catch(() => false)) log.dim('Auto-sync: off');
+  else log.dim(`Auto-sync: on, new items ${config.askNew ? 'wait for skillsync new' : 'are installed'}`);
 
   if (modified.length > 0) {
     log.newline();

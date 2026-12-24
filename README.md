@@ -153,6 +153,8 @@ If a push fails, nothing is shared and your copy stays as it is. Run the command
 
 It does not install a skill with new or changed `hooks`, or a subagent that the checks below refuse. It names the item instead. If a skill pre-approves tools with `allowed-tools`, the line names those tools.
 
+To select new items yourself, run `skillsync link --ask`. The hook then updates the items you have and does not install new ones. When the list of new items changes, it prints one line: `[SkillSync] 3 new team skills (deploy-guard, pdf-tables, standup): run skillsync new`. `skillsync link --auto` changes this back. `skillsync status` shows which mode is on.
+
 The prompt waits for the hook. If the shared repo does not answer in 10 seconds, the hook stops and your prompt continues.
 
 ## Security

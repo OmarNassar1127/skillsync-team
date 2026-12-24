@@ -15,15 +15,18 @@ All notable changes to `skillsync-team`.
   - Items are installed and merged with the code of `pull`. What `pull` holds or refuses cannot be selected.
   - With `--json`, or without a terminal, it only prints. Nothing is installed or recorded.
   - "Since you last looked" is a repo commit, stored as `lastLook` in `config.json`. Without it, everything that differs from your machine is shown.
-
-The auto-sync hook has no new message: it already prints one line for each item that it installs or holds.
+- **`skillsync link --ask`.** For members with auto-sync who want to select new items themselves. The hook still updates the items you have. It does not install new ones, and prints one line when the list of new items changes: `3 new team skills (deploy-guard, pdf-tables, standup): run skillsync new`.
+  - `skillsync link --auto` changes it back. `link` applies the option to a hook that is already installed, and `status` shows the mode.
+  - Without `--ask`, the hook works as before. You do not have to do anything.
 
 ### Fixed
 
 - **`push`, `pull`, `rollback` and the hook were slow for a skill with many files.** They started one git process per file to read the version you last synced. For a skill with 400 files, a push of one changed file took 18 seconds on a Mac mini and now takes 3 seconds, with 13 git processes instead of 412. Versions 3.3 and 3.4 were equally slow.
 - `skillsync diff` ended with an error when you closed the pager before the end of a long diff.
+- When two sessions saved `config.json` at the same moment, one could undo the change of the other, such as an item you just turned down.
+- The hook used your `subscribe` list from before it got the shared repo. A change you made in those seconds had no effect on that run.
 
-Tests: `tests/new.sh`, `tests/speed.sh`.
+Tests: `tests/new.sh`, `tests/ask.sh`, `tests/speed.sh`.
 
 ## [3.4.0] - 2026-12-24
 

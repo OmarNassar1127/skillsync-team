@@ -1,5 +1,6 @@
 // `skillsync hook-pull`: what the auto-sync hook runs. Quiet and non-interactive.
 // - installs new shared items and updates ones you have not edited since your last sync
+// - after `skillsync link --ask`: names new items for `skillsync new` and does not install them
 // - never touches an item with local edits (it says so instead)
 // - holds an update that drops your last change to the item (it says so instead)
 // - skips items you unsubscribed from (skillsync subscribe)
@@ -11,15 +12,16 @@ import { readConfig, updateConfig } from '../lib/config.js';
 import { pullLatest } from '../lib/git.js';
 import { readRegistry } from '../lib/registry.js';
 import { readPolicy } from '../lib/policy.js';
-import { KINDS, section } from '../lib/items.js';
+import { KINDS, section, nounFor } from '../lib/items.js';
 import { findBase, snapshotDisk, sameSnapshot, recordBases, lostChange, copyExec } from '../lib/merge.js';
-import { skillGrants } from '../lib/skills.js';
-import { oneLine } from '../lib/logger.js';
+import { skillGrants, assertSafeRepoSkill } from '../lib/skills.js';
+import { assertPlainFile } from '../lib/agents.js';
+import { oneLine, listSome } from '../lib/logger.js';
 import { agentRefusal } from './pull.js';
 import { unsubscribedSet } from './subscribe.js';
 
 export async function hookPull() {
-  const config = await readConfig();
+  await readConfig();
   // Never ask for a password on the terminal Claude Code is using.
   process.env.GIT_TERMINAL_PROMPT = '0';
   try {
@@ -30,6 +32,8 @@ export async function hookPull() {
     return;
   }
 
+  // Read after the wait for the shared repo: another session can have changed the choices in it.
+  const config = await readConfig();
   const registry = await readRegistry();
   const policyState = {};
   try {
@@ -42,6 +46,7 @@ export async function hookPull() {
   const lines = [];
   const synced = [];
   const edited = [];
+  const waiting = [];
   for (const kind of KINDS) {
     for (const [name, entry] of Object.entries(section(registry, kind))) {
       const id = kind.id(name);
@@ -93,6 +98,12 @@ export async function hookPull() {
       lines.push(`held ${id}: it sets hooks, which run commands without asking. Read ~/.skillsync/repo/skills/${id}, then run skillsync pull -s ${id}.`);
       return;
     }
+    if (!local && config.askNew) {
+      // The check that copyFromRepo does: `skillsync new` cannot offer an item that fails it.
+      await (kind.kind === 'skill' ? assertSafeRepoSkill(repoPath) : assertPlainFile(repoPath));
+      waiting.push(id);
+      return;
+    }
     // Edited while the checks above ran (another session): leave it for the next pull.
     if (local && !sameSnapshot(local, await snapshotDisk(kind, localPath))) {
       edited.push(id);
@@ -108,7 +119,14 @@ export async function hookPull() {
   }
 
   await recordBases(synced);
-  await updateConfig({ lastPull: new Date().toISOString() });
+
+  // Say it once, and again only when the list of waiting items is a different one.
+  waiting.sort();
+  const announced = Array.isArray(config.announced) ? config.announced : [];
+  const changed = waiting.join('\n') !== announced.join('\n');
+  if (changed && waiting.length > 0) {
+    lines.push(`${waiting.length} new team ${nounFor(waiting)} (${listSome(waiting, 5)}): run skillsync new`);
+  }
 
   if (edited.length > 0) {
     const more = edited.length > 5 ? ` and ${edited.length - 5} more` : '';
@@ -117,4 +135,5 @@ export async function hookPull() {
   // This output goes into Claude's context, and names and versions come from the repo:
   // one line each, limited length.
   for (const line of lines) console.log(`[SkillSync] ${oneLine(line).slice(0, 400)}`);
+  await updateConfig({ lastPull: new Date().toISOString(), ...(changed ? { announced: waiting } : {}) });
 }

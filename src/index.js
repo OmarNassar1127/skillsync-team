@@ -1,4 +1,4 @@
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -155,10 +155,12 @@ program
 
 program
   .command('link')
-  .description('Install auto-sync hook for Claude Code sessions')
-  .action(wrapAction(async () => {
+  .addOption(new Option('--ask', 'Do not install new items: name them, and choose with skillsync new').conflicts('auto'))
+  .option('--auto', 'Install new items automatically (default)')
+  .description('Install auto-sync hook for Claude Code sessions, or change what it does with new items')
+  .action(wrapAction(async (options) => {
     const { link } = await import('./commands/link.js');
-    await link();
+    await link(options);
   }, 'link'));
 
 program

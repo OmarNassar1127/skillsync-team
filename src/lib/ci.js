@@ -17,9 +17,9 @@ export function makeRedactor(secrets) {
   };
 }
 
-function runGit(args, { cwd, env }) {
+export function runGit(args, { cwd, env, timeout }) {
   return new Promise((resolve) => {
-    const child = spawn('git', args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn('git', args, { cwd, env, timeout, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', d => { stdout += d; });

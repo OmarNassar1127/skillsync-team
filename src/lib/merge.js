@@ -10,6 +10,7 @@ import os from 'node:os';
 import { join, dirname, basename } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { getGit } from './git.js';
+import { assertSafeRepoSkill, readEntry } from './skills.js';
 import { readConfig, updateConfig } from './config.js';
 import { parseFrontmatter } from './frontmatter.js';
 
@@ -20,7 +21,7 @@ export function relPath(kind, name) {
   return kind.repoPath(name, '').replace(/^\//, '');
 }
 
-// { relativeFile: Buffer } for an item on disk.
+// { relativeFile: Buffer } for an item on disk. `exec` on the buffer: the file is executable.
 export async function snapshotDisk(kind, path) {
   const out = {};
   if (!await fs.pathExists(path)) return out;
@@ -28,7 +29,10 @@ export async function snapshotDisk(kind, path) {
     out[basename(path)] = await fs.readFile(path);
     return out;
   }
-  for (const rel of await kind.files(path)) out[rel] = await fs.readFile(join(path, rel));
+  for (const rel of await kind.files(path)) {
+    out[rel] = await readEntry(join(path, rel));
+    out[rel].exec = await isExec(join(path, rel));
+  }
   return out;
 }
 
@@ -41,11 +45,37 @@ export async function snapshotAt(sha, kind, name) {
     out[basename(rel)] = Buffer.from(await g.binaryCatFile(['blob', `${sha}:${rel}`]));
     return out;
   }
-  const listing = await g.raw(['ls-tree', '-r', '--name-only', sha, '--', `${rel}/`]);
-  for (const file of listing.split('\n').filter(Boolean)) {
-    out[file.slice(rel.length + 1)] = Buffer.from(await g.binaryCatFile(['blob', `${sha}:${file}`]));
+  const listing = await g.raw(['ls-tree', '-r', '-z', sha, '--', `${rel}/`]);
+  for (const line of listing.split('\0').filter(Boolean)) {
+    const [, mode, blob, file] = line.match(/^(\d+) \w+ (\w+)\t([\s\S]*)$/);
+    const buf = Buffer.from(await g.binaryCatFile(['blob', blob]));
+    buf.exec = mode === '100755';
+    out[file.slice(rel.length + 1)] = buf;
   }
   return out;
+}
+
+const isExec = async (file) => ((await fs.lstat(file)).mode & 0o100) !== 0;
+
+async function writeEntry(dest, buf, exec) {
+  await fs.ensureDir(dirname(dest));
+  await fs.writeFile(dest, buf);
+  if (exec) await fs.chmod(dest, 0o755);
+}
+
+// Files that are executable in `from` and not in `to`. The checksum does not cover the
+// executable bit, and versions before 3.4 dropped it, so it is only ever added.
+export async function missingExec(kind, from, to) {
+  if (kind.kind === 'agent') return [];
+  const out = [];
+  for (const rel of await kind.files(from)) {
+    if (await isExec(join(from, rel)) && await fs.pathExists(join(to, rel)) && !await isExec(join(to, rel))) out.push(rel);
+  }
+  return out;
+}
+
+export async function copyExec(kind, from, to) {
+  for (const rel of await missingExec(kind, from, to)) await fs.chmod(join(to, rel), 0o755);
 }
 
 export function sameSnapshot(a, b) {
@@ -132,9 +162,10 @@ function mergeFile(ours, base, theirs, theirsLabel) {
 const isBinary = (buf) => buf.includes(0);
 
 // Three-way merge of the repo version into the local item, in place.
-// Returns { conflicts, binary }: files left with conflict markers, and binary files
-// both sides changed (yours is kept for those).
+// Returns { conflicts, binary }: files left with conflict markers, and files that cannot
+// be merged as text (yours is kept for those).
 export async function mergeIntoLocal(kind, localPath, repoPath, base, theirsLabel) {
+  if (kind.kind === 'skill') await assertSafeRepoSkill(repoPath);
   const ours = await snapshotDisk(kind, localPath);
   const theirs = await snapshotDisk(kind, repoPath);
   const empty = Buffer.alloc(0);
@@ -151,6 +182,10 @@ export async function mergeIntoLocal(kind, localPath, repoPath, base, theirsLabe
     }
     if (!ours[rel]) {
       if (b && b.equals(theirs[rel])) continue; // you deleted it, they did not touch it
+      if (await fs.pathExists(destOf(rel))) { // yours is gitignored, so not in `ours`
+        binary.push(rel);
+        continue;
+      }
       next = theirs[rel];
     } else if (ours[rel].equals(theirs[rel])) continue;
     else if (b && b.equals(ours[rel])) next = theirs[rel];   // only they changed it
@@ -163,8 +198,7 @@ export async function mergeIntoLocal(kind, localPath, repoPath, base, theirsLabe
       next = m.content;
       if (m.conflicted) conflicts.push(rel);
     }
-    await fs.ensureDir(dirname(destOf(rel)));
-    await fs.writeFile(destOf(rel), next);
+    await writeEntry(destOf(rel), next, theirs[rel].exec);
   }
   return { conflicts, binary };
 }
@@ -219,15 +253,15 @@ export async function lostChange(kind, name) {
   return null;
 }
 
+export async function writeSnapshot(snap, root) {
+  for (const [rel, buf] of Object.entries(snap)) await writeEntry(join(root, rel), buf, buf.exec);
+}
+
 // Write a snapshot to a temp location shaped like the item (dir for skills, file for
 // subagents), for git diff. Caller removes the returned dir.
 export async function materialize(kind, name, snap) {
   const dir = await fs.mkdtemp(join(os.tmpdir(), 'skillsync-base-'));
   const root = kind.kind === 'agent' ? dir : join(dir, name);
-  for (const [rel, buf] of Object.entries(snap)) {
-    const dest = join(root, rel);
-    await fs.ensureDir(dirname(dest));
-    await fs.writeFile(dest, buf);
-  }
+  await writeSnapshot(snap, root);
   return { dir, path: kind.kind === 'agent' ? join(dir, Object.keys(snap)[0]) : root };
 }

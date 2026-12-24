@@ -1,8 +1,10 @@
 import fs from 'fs-extra';
-import { join, relative } from 'node:path';
+import { join, relative, basename, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
-import { parseFrontmatter, bumpFileVersion, versionWarning } from './frontmatter.js';
-import { SKILLS_DIR, ARCHIVE_DIR } from './paths.js';
+import { spawnSync } from 'node:child_process';
+import { parseFrontmatter, bumpFileVersion, versionWarning, isoDate } from './frontmatter.js';
+import { SKILLS_DIR, ARCHIVE_DIR, REPO_DIR } from './paths.js';
+import { swapDir } from './atomic.js';
 
 const ARCHIVE_META = '.archive-meta.json';
 
@@ -77,7 +79,7 @@ export function parseSkillMetadata(skillDir) {
     description,
     author: (hasData && data.author) || 'unknown',
     version: (hasData && data.version) || '0.0.0',
-    date: (hasData && data.date) ? String(data.date).split('T')[0] : new Date().toISOString().split('T')[0],
+    date: isoDate(hasData && data.date),
     hasAllowedTools: hasData && Array.isArray(data['allowed-tools']),
     skillFile: skillFile.filename,
   };
@@ -106,17 +108,16 @@ export async function listLocalSkills() {
   return skills.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-async function walkDir(dir) {
+async function walkDir(dir, skipped = []) {
   const files = [];
   const entries = await fs.readdir(dir, { withFileTypes: true });
 
   for (const entry of entries) {
-    if (shouldExclude(entry.name)) continue;
-
     const fullPath = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      const subFiles = await walkDir(fullPath);
-      files.push(...subFiles);
+    if (shouldExclude(entry.name)) {
+      skipped.push(fullPath);
+    } else if (entry.isDirectory()) {
+      files.push(...await walkDir(fullPath, skipped));
     } else {
       files.push(fullPath);
     }
@@ -125,86 +126,115 @@ async function walkDir(dir) {
   return files;
 }
 
-// Refuse symlinks anywhere in a skill tree. Skills sync through a shared repo
-// that SkillSync treats as untrusted; a symlink (e.g. `leaked.txt -> ~/.ssh/id_rsa`)
-// would otherwise have its target's content copied across the trust boundary —
-// into ~/.claude/skills on pull, or into the shared repo on push. Fail closed.
+// Files that a .gitignore inside the skill excludes. Git never commits those, so they
+// are not part of what is shared.
+function gitIgnored(skillDir, rels) {
+  if (!rels.some(rel => basename(rel) === '.gitignore')) return new Set();
+  const res = spawnSync('git', [
+    '-c', 'core.excludesFile=/dev/null', `--git-dir=${join(REPO_DIR, '.git')}`, `--work-tree=${skillDir}`,
+    'check-ignore', '--no-index', '--stdin', '-z',
+  ], { cwd: skillDir, input: rels.join('\0'), encoding: 'utf8' });
+  return new Set((res.stdout || '').split('\0').filter(Boolean));
+}
+
+// { synced, unsynced }: paths relative to the skill. `unsynced` is what stays on this
+// machine: .git, node_modules, .DS_Store and gitignored files.
+async function splitFiles(skillDir) {
+  const skipped = [];
+  const rels = (await walkDir(skillDir, skipped)).map(f => relative(skillDir, f)).sort();
+  const ignored = gitIgnored(skillDir, rels);
+  return {
+    synced: rels.filter(rel => !ignored.has(rel)),
+    unsynced: [...skipped.map(f => relative(skillDir, f)), ...ignored],
+  };
+}
+
+export async function listSkillFiles(skillDir) {
+  return (await splitFiles(skillDir)).synced;
+}
+
+// Refuse symlinks in a skill. Skills sync through a shared repo that SkillSync treats as
+// untrusted; a symlink (e.g. `leaked.txt -> ~/.ssh/id_rsa`) would otherwise have its
+// target's content copied across the trust boundary: into ~/.claude/skills on pull, or
+// into the shared repo on push. Fail closed.
 export async function assertNoSymlinks(dir) {
-  let entries;
-  try {
-    entries = await fs.readdir(dir, { withFileTypes: true });
-  } catch {
-    return;
-  }
-  for (const entry of entries) {
-    if (shouldExclude(entry.name)) continue;
-    const fullPath = join(dir, entry.name);
-    if (entry.isSymbolicLink()) {
-      throw new Error(`Refusing to copy skill: "${entry.name}" is a symbolic link. Skills must not contain symlinks (possible tampering in the shared repo).`);
-    }
-    if (entry.isDirectory()) {
-      await assertNoSymlinks(fullPath);
+  for (const rel of await listSkillFiles(dir)) {
+    if ((await fs.lstat(join(dir, rel))).isSymbolicLink()) {
+      throw new Error(`Refusing to copy skill: "${rel}" is a symbolic link. Skills must not contain symlinks (possible tampering in the shared repo).`);
     }
   }
 }
 
-export async function computeChecksum(skillDir) {
-  const files = await walkDir(skillDir);
-  files.sort();
+// The same check for a skill in the shared repo, where the folder itself can be a link.
+export async function assertSafeRepoSkill(dir) {
+  if ((await fs.lstat(dir)).isSymbolicLink()) {
+    throw new Error(`Refusing to copy skill: "${basename(dir)}" is a symbolic link (possible tampering in the shared repo).`);
+  }
+  await assertNoSymlinks(dir);
+}
 
+// A symlink counts as its target path: it is never followed, and never shared.
+export async function readEntry(file) {
+  return (await fs.lstat(file)).isSymbolicLink() ? Buffer.from(await fs.readlink(file)) : fs.readFile(file);
+}
+
+export async function computeChecksum(skillDir) {
   const hash = createHash('sha256');
-  for (const file of files) {
-    const relPath = relative(skillDir, file);
+  // Hash order is the order of the full paths, as in every earlier version.
+  for (const relPath of await listSkillFiles(skillDir)) {
     hash.update(relPath);
-    const content = await fs.readFile(file);
-    hash.update(content);
+    hash.update(await readEntry(join(skillDir, relPath)));
   }
 
   return 'sha256:' + hash.digest('hex');
 }
 
-export async function listSkillFiles(skillDir) {
-  const files = await walkDir(skillDir);
-  return files.map(f => relative(skillDir, f)).sort();
+async function copyFiles(src, dest) {
+  for (const rel of await listSkillFiles(src)) {
+    await fs.ensureDir(dirname(join(dest, rel)));
+    await fs.copyFile(join(src, rel), join(dest, rel));
+  }
 }
 
 export async function copySkillToRepo(skillName, skillsDir, repoSkillsDir) {
   validateSkillName(skillName);
   const src = join(skillsDir, skillName);
-  const dest = join(repoSkillsDir, skillName);
 
   await assertNoSymlinks(src);
   // Replace, not overlay: a file deleted locally must disappear from the repo too.
-  await fs.remove(dest);
-  await fs.ensureDir(dest);
-  await fs.copy(src, dest, {
-    overwrite: true,
-    dereference: false,
-    filter: (srcPath) => {
-      const name = srcPath.split('/').pop();
-      return !shouldExclude(name);
-    },
-  });
+  await swapDir(join(repoSkillsDir, skillName), (dir) => copyFiles(src, dir), { stageRoot: join(repoSkillsDir, '..', '.git') });
 }
 
 export async function copySkillFromRepo(skillName, repoSkillsDir, skillsDir) {
   validateSkillName(skillName);
   const src = join(repoSkillsDir, skillName);
-  const dest = join(skillsDir, skillName);
 
-  await assertNoSymlinks(src);
+  await assertSafeRepoSkill(src);
   // Replace, not overlay: a file deleted upstream must disappear locally too.
   // Callers back up a locally changed skill before this.
-  await fs.remove(dest);
-  await fs.ensureDir(dest);
-  await fs.copy(src, dest, {
-    overwrite: true,
-    dereference: false,
-    filter: (srcPath) => {
-      const name = srcPath.split('/').pop();
-      return !shouldExclude(name);
-    },
-  });
+  await replaceSkill(join(skillsDir, skillName), (dir) => copyFiles(src, dir));
+}
+
+// Replace a local skill and keep the files in it that are not shared.
+export async function replaceSkill(dest, build) {
+  await swapDir(dest, build, { unsynced: async (dir) => (await splitFiles(dir)).unsynced });
+}
+
+// What a skill can do without a permission prompt: `hooks` run commands, `allowed-tools`
+// pre-approves tools (https://code.claude.com/docs/en/skills).
+export function skillGrants(skillDir) {
+  const file = findSkillFile(skillDir);
+  let data = {};
+  try {
+    if (file) data = parseFrontmatter(fs.readFileSync(file.path, 'utf8')).data || {};
+  } catch {
+    // Claude Code cannot read this frontmatter either.
+  }
+  const tools = data['allowed-tools'];
+  return {
+    hooks: data.hooks ? JSON.stringify(data.hooks) : '',
+    tools: Array.isArray(tools) ? tools.join(', ') : String(tools || ''),
+  };
 }
 
 export function validateSkillForPush(skillDir) {
@@ -308,6 +338,10 @@ export function validateSkillName(name, label = 'skill name') {
   }
   if (trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('\0')) {
     throw new Error(`Invalid ${label}: must not contain slashes or null bytes.`);
+  }
+  // Names are printed in the terminal and, by the hook, into Claude's context.
+  if (/[\x00-\x1f\x7f-\x9f]/.test(trimmed)) {
+    throw new Error(`Invalid ${label}: must not contain control characters.`);
   }
   if (trimmed === '.' || trimmed === '..' || trimmed.startsWith('..')) {
     throw new Error(`Invalid ${label}: must not be a relative path.`);

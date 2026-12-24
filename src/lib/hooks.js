@@ -1,6 +1,7 @@
 import fs from 'fs-extra';
 import { fileURLToPath } from 'node:url';
 import { SETTINGS_FILE, HOOKS_DIR, HOOK_SCRIPT, LOCK_FILE } from './paths.js';
+import { writeJsonAtomic } from './atomic.js';
 
 const HOOK_IDENTIFIER = 'skillsync-auto-pull.sh';
 
@@ -121,5 +122,5 @@ async function readSettings() {
 }
 
 async function writeSettings(settings) {
-  await fs.writeJson(SETTINGS_FILE, settings, { spaces: 2 });
+  await writeJsonAtomic(SETTINGS_FILE, settings);
 }

@@ -8,6 +8,7 @@ SRC="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="node $SRC/bin/skillsync.js"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
+export HOME="$T"   # a line that forgets HOME= must not reach the real one
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "  ok    $1"; }
 bad()  { FAIL=$((FAIL+1)); echo "  FAIL  $1"; [ -n "${2:-}" ] && echo "$2" | sed 's/^/        /'; }
@@ -93,13 +94,9 @@ git -C "$T/bob/.skillsync/repo" commit -q --allow-empty -m "stranded"
 ss bob push alpha
 check "push sends commits stranded by an earlier failure" 'grep -q "left over" <<<"$OUT" && [ "$(git -C "$T/bob/.skillsync/repo" rev-list --count @{u}..HEAD)" = "0" ]'
 
-echo "7. Lost push race: replay and retry"
 ss alice pull --all; ss bob pull --all
 echo "alice race" >> "$(S alice gamma)"; ss alice push gamma
-( cd "$T/bob/.skillsync/repo" && node -e 'const f="registry.json";const r=require("./"+f);r.lastUpdated=new Date().toISOString();require("fs").writeFileSync(f,JSON.stringify(r,null,2))' && echo hi > skills/alpha/race.md )
-OUT="$(cd "$T/bob" && HOME="$T/bob" node --input-type=module -e "const g=await import('$SRC/src/lib/git.js');console.log(JSON.stringify(await g.commitAndPush('race test')))" 2>&1)"
-git clone -q "$URL" "$RREPO"
-check "rejected push is replayed on top and lands" 'grep -q "\"pushed\":true" <<<"$OUT" && [ -f "$RREPO/skills/alpha/race.md" ] && grep -q "alice race" "$RREPO/skills/gamma/SKILL.md"'
+git clone -q "$URL" "$RREPO"   # push races: tests/safety.sh
 
 echo "8. Plugin marketplace manifest"
 check "marketplace.json at repo root, plugin at ./" 'node -e "const m=require(\"$RREPO/.claude-plugin/marketplace.json\");process.exit(m.plugins[0].source===\"./\"&&m.name===\"remote\"&&m.owner.name?0:1)"'

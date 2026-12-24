@@ -8,6 +8,7 @@ NODE="$(command -v node)"
 BIN="$NODE $SRC/bin/skillsync.js"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
+export HOME="$T"   # a line that forgets HOME= must not reach the real one
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "  ok    $1"; }
 bad()  { FAIL=$((FAIL+1)); echo "  FAIL  $1"; [ -n "${2:-}" ] && echo "$2" | sed 's/^/        /'; }

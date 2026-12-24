@@ -8,6 +8,7 @@ SRC="$(cd "${1:-.}" && pwd)"
 BIN="node $SRC/bin/skillsync.js"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
+export HOME="$T"   # a line that forgets HOME= must not reach the real one
 git init -q --bare -b main "$T/remote.git"
 
 mkhome() {

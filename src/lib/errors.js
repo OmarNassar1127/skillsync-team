@@ -42,13 +42,3 @@ export class RepoNotFoundError extends SkillSyncError {
     );
   }
 }
-
-export class MergeConflictError extends SkillSyncError {
-  constructor(files) {
-    const fileList = files.map(f => `    ${f}`).join('\n');
-    super(
-      `Merge conflict detected.\n\n  Conflicting files:\n${fileList}`,
-      'Options:\n  1. Pull their version:  skillsync pull --theirs\n  2. Keep your version:   skillsync push <skill> --overwrite\n  3. Manual merge:        cd ~/.skillsync/repo && git merge'
-    );
-  }
-}

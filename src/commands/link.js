@@ -5,15 +5,16 @@ import { log } from '../lib/logger.js';
 export async function link() {
   await readConfig();
 
-  if (await isHookInstalled()) {
+  const already = await isHookInstalled();
+  await installHook();
+  if (already) {
     log.info('Auto-sync hook is already installed.');
     return;
   }
 
-  await installHook();
   await updateConfig({ autoSync: true });
 
   log.success('Auto-sync hook installed.');
-  log.dim('Skills will auto-pull at the start of each Claude Code session (1hr cooldown).');
+  log.dim('Shared skills are pulled when you send a prompt in Claude Code, at most once per hour.');
   log.dim('Run "skillsync unlink" to remove.');
 }

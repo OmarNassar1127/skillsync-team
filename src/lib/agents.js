@@ -4,7 +4,7 @@ import fs from 'fs-extra';
 import { join, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { AGENTS_DIR, ARCHIVE_AGENTS_DIR, BACKUPS_DIR } from './paths.js';
-import { parseFrontmatter, bumpFileVersion, versionWarning } from './frontmatter.js';
+import { parseFrontmatter, bumpFileVersion, versionWarning, isoDate } from './frontmatter.js';
 import { checkAgentPolicy, parseTools } from './policy.js';
 import { validateSkillName } from './skills.js';
 
@@ -48,7 +48,7 @@ export function parseAgentMetadata(filePath) {
     description,
     author: data.author || 'unknown',
     version: data.version ? String(data.version) : '0.0.0',
-    date: data.date ? String(data.date).split('T')[0] : today,
+    date: isoDate(data.date),
     tools: parseTools(data.tools),
     model: data.model ? String(data.model) : null,
     hasAllowedTools: false,

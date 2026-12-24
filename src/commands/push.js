@@ -2,7 +2,8 @@ import fs from 'fs-extra';
 import chalk from 'chalk';
 import { readConfig, updateConfig } from '../lib/config.js';
 import { effectiveSortTime } from '../lib/skills.js';
-import { pullLatest, commitAndPush, pushIfAhead, commitToBranchAndPush, remoteUrl } from '../lib/git.js';
+import { pullLatest, commitAndPush, pushIfAhead, commitToBranchAndPush, remoteUrl, ignoredByRepo } from '../lib/git.js';
+import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { REPO_DIR } from '../lib/paths.js';
 import {
@@ -19,11 +20,21 @@ import { pickSkillsToPush } from '../lib/picker.js';
 import { readPolicy } from '../lib/policy.js';
 import { parseSelector, section, notFound, nounFor, listLocalItems } from '../lib/items.js';
 import { ignoredSet } from './ignore.js';
+import { agentRefusal } from './pull.js';
 import { diff, runGitDiff } from './diff.js';
 import { select } from '@inquirer/prompts';
-import { findBase, snapshotDisk, sameSnapshot, mergeIntoLocal, hasConflictMarkers, recordBases, materialize } from '../lib/merge.js';
+import { findBase, snapshotDisk, sameSnapshot, mergeIntoLocal, hasConflictMarkers, recordBases, materialize, missingExec, copyExec, relPath } from '../lib/merge.js';
 
 const VALID_BUMP_LEVELS = new Set(['patch', 'minor', 'major', 'none']);
+
+// Compared with the files in the repo, not with the checksum in registry.json: the two can
+// differ after a hand edit, or after a lost push race before 3.4.
+async function matchesRepo(kind, name, path, localChecksum) {
+  const repoPath = kind.repoPath(name);
+  return await fs.pathExists(repoPath)
+    && await kind.checksum(repoPath) === localChecksum
+    && (await missingExec(kind, path, repoPath)).length === 0;
+}
 
 async function classifyItem(item, registry, config, ignored) {
   const { kind, name, path } = item;
@@ -33,16 +44,8 @@ async function classifyItem(item, registry, config, ignored) {
   let status;
   if (!existing) {
     status = 'new';
-  } else if (existing.checksum === localChecksum) {
-    const repoPath = kind.repoPath(name);
-    if (await fs.pathExists(repoPath)) {
-      const repoChecksum = await kind.checksum(repoPath);
-      status = repoChecksum === localChecksum ? 'synced' : 'changed';
-    } else {
-      status = 'synced';
-    }
   } else {
-    status = 'changed';
+    status = await matchesRepo(kind, name, path, localChecksum) ? 'synced' : 'changed';
   }
 
   const ts = await kind.timestamps(path);
@@ -68,7 +71,11 @@ export async function gatherCandidates(config, registry) {
   const ignored = ignoredSet(config);
   const rows = [];
   for (const item of await listLocalItems()) {
-    rows.push(await classifyItem(item, registry, config, ignored));
+    try {
+      rows.push(await classifyItem(item, registry, config, ignored));
+    } catch (err) {
+      log.warn(`${item.id}: left out, it cannot be read (${err.message})`);
+    }
   }
   rows.sort((a, b) => effectiveSortTime(b) - effectiveSortTime(a));
   return rows;
@@ -93,7 +100,7 @@ async function policyFor(kind, cache) {
 }
 
 // Returns 'ok' (no one else changed it, or overwrite chosen), 'merged', or 'skip'.
-async function guardDivergence({ kind, name, id, itemPath, metadata, existing, config }) {
+async function guardDivergence({ kind, name, id, itemPath, metadata, existing, config, cache }) {
   const repoPath = kind.repoPath(name);
   if (!await fs.pathExists(repoPath)) return 'ok';
   const theirs = await snapshotDisk(kind, repoPath);
@@ -134,6 +141,8 @@ async function guardDivergence({ kind, name, id, itemPath, metadata, existing, c
     if (choice === 'overwrite') return 'ok';
     if (choice === 'skip') return 'skip';
 
+    const refusal = await agentRefusal(kind, repoPath, { policy: await policyFor(kind, cache) });
+    if (refusal) throw new SkillSyncError(`${who}'s version cannot be merged: ${refusal}`);
     const backupPath = await kind.backup(name);
     let result;
     try {
@@ -240,18 +249,18 @@ async function pushOne(id, options, registry, config, bumpLevel, cache) {
   let checksum = await kind.checksum(itemPath);
   const existing = section(registry, kind)[name];
 
-  if (existing && existing.checksum === checksum) {
+  if (existing && await matchesRepo(kind, name, itemPath, checksum)) {
     return { skillName: id, status: 'unchanged' };
   }
 
   // A teammate pushed a version you never synced: merge, overwrite, or skip.
   if (existing && !options.overwrite) {
-    const outcome = await guardDivergence({ kind, name, id, itemPath, metadata, existing, config });
+    const outcome = await guardDivergence({ kind, name, id, itemPath, metadata, existing, config, cache });
     if (outcome === 'skip') return { skillName: id, status: 'skipped' };
     if (outcome === 'merged') {
       metadata = kind.metadata(itemPath);
       checksum = await kind.checksum(itemPath);
-      if (existing.checksum === checksum) return { skillName: id, status: 'unchanged' };
+      if (await matchesRepo(kind, name, itemPath, checksum)) return { skillName: id, status: 'unchanged' };
     }
   }
 
@@ -266,8 +275,16 @@ async function pushOne(id, options, registry, config, bumpLevel, cache) {
     checksum = await kind.checksum(itemPath);
   }
 
-  const files = await kind.files(itemPath);
+  const repoPath = kind.repoPath(name);
+  if (await fs.pathExists(repoPath)) await copyExec(kind, repoPath, itemPath);
   await kind.copyToRepo(name);
+  const left = await ignoredByRepo(relPath(kind, name));
+  if (left.length > 0) {
+    log.warn(`${id}: not shared, the .gitignore of the shared repo excludes: ${left.join(', ')}`);
+    for (const file of left) await fs.remove(join(REPO_DIR, file));
+    checksum = await kind.checksum(repoPath);
+  }
+  const files = await kind.files(repoPath);
 
   await addItemToRegistry(registry, kind.registryKey, name, metadata, config.author, files, checksum);
   registerMember(registry, config.author);
@@ -337,23 +354,38 @@ export async function push(skillNameArg, options) {
   const config = await readConfig();
   const bumpLevel = resolveBumpLevel(options);
 
-  const s0 = spinner('Pulling latest from remote...');
-  try {
-    await pullLatest();
-    s0.succeed('Pulled latest from remote');
-  } catch (err) {
-    s0.fail('Pull failed');
-    throw err;
+  let skillNames;
+  for (let attempt = 1; ; attempt++) {
+    const s0 = spinner('Pulling latest from remote...');
+    try {
+      await pullLatest();
+      s0.succeed('Pulled latest from remote');
+    } catch (err) {
+      s0.fail('Pull failed');
+      throw err;
+    }
+
+    const registry = await readRegistry();
+    skillNames ??= await resolveSkillNames(skillNameArg, options, config, registry);
+
+    if (skillNames.length === 0) {
+      if (await pushIfAhead()) log.success('Pushed commits left over from an earlier failed push.');
+      return;
+    }
+
+    try {
+      await pushItems(skillNames, options, registry, config, bumpLevel);
+      return;
+    } catch (err) {
+      // Start over on top of the teammate's push, with the same merge checks, instead of
+      // letting git decide whose lines win.
+      if (!err.rejected || attempt >= 3) throw err;
+      log.info('A teammate pushed at the same moment. Trying again on top of their version.');
+    }
   }
+}
 
-  const registry = await readRegistry();
-  const skillNames = await resolveSkillNames(skillNameArg, options, config, registry);
-
-  if (skillNames.length === 0) {
-    if (await pushIfAhead()) log.success('Pushed commits left over from an earlier failed push.');
-    return;
-  }
-
+async function pushItems(skillNames, options, registry, config, bumpLevel) {
   log.header(`Pushing ${skillNames.length} ${nounFor(skillNames)}`);
 
   const results = [];
@@ -427,7 +459,13 @@ export async function push(skillNameArg, options) {
   }
 
   const sPush = spinner('Pushing to remote...');
-  const result = await commitAndPush(commitMsg);
+  let result;
+  try {
+    result = await commitAndPush(commitMsg);
+  } catch (err) {
+    sPush.fail('Nothing was pushed');
+    throw err;
+  }
   if (result.pushed) {
     sPush.succeed(`Pushed: ${commitMsg}`);
   } else {
@@ -439,6 +477,7 @@ export async function push(skillNameArg, options) {
 
   if (failures.length > 0) {
     log.warn(`${changed.length} succeeded, ${failures.length} failed.`);
+    process.exitCode = 1;
   } else {
     log.success(`Pushed ${changed.length} ${nounFor(names)} to remote.`);
   }

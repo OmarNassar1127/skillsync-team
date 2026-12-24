@@ -1,9 +1,11 @@
 import fs from 'fs-extra';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { SKILLSYNC_DIR, REPO_DIR, REPO_SKILLS_DIR } from '../lib/paths.js';
+import { SKILLSYNC_DIR, REPO_DIR, REPO_SKILLS_DIR, BACKUPS_DIR } from '../lib/paths.js';
 import { configExists, readConfig, writeConfig } from '../lib/config.js';
-import { cloneRepo, resetGit, isRepoEmpty, getGitUserName } from '../lib/git.js';
+import { cloneRepo, resetGit, getGit, isRepoEmpty, getGitUserName } from '../lib/git.js';
 import { readRegistry, writeRegistry, generateReadme } from '../lib/registry.js';
+import { lockClone } from '../lib/lock.js';
 import { log, spinner } from '../lib/logger.js';
 
 async function prompt(question, defaultValue) {
@@ -18,53 +20,48 @@ async function prompt(question, defaultValue) {
 }
 
 export async function init(repoUrl, options) {
-  if (await configExists()) {
-    const existing = await readConfig();
-    if (existing.repoUrl === repoUrl) {
-      log.info('Already initialized with this repo.');
-      log.dim(`Repo: ${repoUrl}`);
-      return;
-    }
-    log.warn(`Switching from ${existing.repoUrl}`);
-    log.warn('Removing existing repo clone...');
-    await fs.remove(REPO_DIR);
-    resetGit();
+  const existing = await configExists() ? await readConfig() : {};
+  const haveClone = await fs.pathExists(join(REPO_DIR, '.git'));
+  if (existing.repoUrl === repoUrl && haveClone) {
+    log.info('Already initialized with this repo.');
+    log.dim(`Repo: ${repoUrl}`);
+    return;
   }
+
+  // Ask first: stopping at this question leaves nothing half done.
+  let authorName = options.author || existing.author;
+  if (!authorName) {
+    authorName = await getGitUserName() || '';
+    if (process.stdin.isTTY) authorName = await prompt('Your name for skill attribution', authorName);
+  }
+  authorName ||= 'Anonymous';
 
   await fs.ensureDir(SKILLSYNC_DIR);
+  await lockClone();
 
+  // Clone next to the current clone, so a wrong URL or no network changes nothing.
   const s = spinner('Cloning shared skill repo...');
-  let cloneSucceeded = false;
+  const fresh = `${REPO_DIR}-new`;
+  await fs.remove(fresh);
   try {
-    await cloneRepo(repoUrl, REPO_DIR);
-    cloneSucceeded = true;
+    await cloneRepo(repoUrl, fresh);
     s.succeed('Cloned shared skill repo');
   } catch (err) {
-    s.fail('Clone failed');
-
-    if (err.message?.includes('empty repository') || err.message?.includes('empty')) {
-      cloneSucceeded = false;
-    } else {
-      throw err;
-    }
+    s.fail('Clone failed. Nothing was changed.');
+    await fs.remove(fresh);
+    throw err;
   }
+  if (await fs.pathExists(REPO_DIR)) {
+    const old = join(BACKUPS_DIR, `repo-${new Date().toISOString().replace(/[:.]/g, '-')}`);
+    await fs.move(REPO_DIR, old);
+    if (existing.repoUrl) log.warn(`Switched from ${existing.repoUrl}. The old clone is in ${old}`);
+  }
+  await fs.move(fresh, REPO_DIR);
+  resetGit();
 
-  // Check if repo is empty (cloned but no commits, or clone failed due to empty)
-  const isEmpty = !cloneSucceeded || await isRepoEmpty();
-  if (isEmpty) {
+  if (await isRepoEmpty()) {
     log.info('Repository is empty. Initializing structure...');
-
-    if (!cloneSucceeded) {
-      await fs.ensureDir(REPO_DIR);
-    }
-
-    const simpleGitMod = (await import('simple-git')).default;
-    const g = simpleGitMod(REPO_DIR);
-
-    if (!cloneSucceeded) {
-      await g.init();
-      await g.addRemote('origin', repoUrl);
-    }
+    const g = getGit();
 
     await fs.ensureDir(REPO_SKILLS_DIR);
     const registry = { version: 1, lastUpdated: null, skills: {} };
@@ -87,21 +84,14 @@ export async function init(repoUrl, options) {
     log.success('Pushed initial structure to remote');
   }
 
-  let authorName = options.author;
-  if (!authorName) {
-    const gitName = await getGitUserName();
-    authorName = await prompt('Your name for skill attribution', gitName || '');
-  }
-
-  if (!authorName) {
-    authorName = 'Anonymous';
-  }
-
   await writeConfig({
+    ...(existing.repoUrl === repoUrl ? existing : {}),
     repoUrl,
     author: authorName,
-    excludeSkills: [],
-    autoSync: false,
+    // Your private lists stay when you switch repos.
+    excludeSkills: existing.excludeSkills || [],
+    ignore: existing.ignore || [],
+    autoSync: existing.autoSync || false,
     lastPull: new Date().toISOString(),
     lastPush: null,
   });
@@ -123,5 +113,6 @@ export async function init(repoUrl, options) {
     log.dim('  skillsync push <skill-name>');
   } else {
     log.dim("Run 'skillsync pull' to download shared skills.");
+    log.dim("Run 'skillsync link' to receive updates automatically.");
   }
 }

@@ -2,7 +2,7 @@
 // Both read the shared repo's git history; rollback restores an old version into your
 // local copy and leaves sharing it to `skillsync push`.
 import fs from 'fs-extra';
-import { join } from 'node:path';
+import { dirname } from 'node:path';
 import chalk from 'chalk';
 import { readConfig } from '../lib/config.js';
 import { getGit, pullLatest } from '../lib/git.js';
@@ -10,9 +10,9 @@ import { readRegistry } from '../lib/registry.js';
 import { log } from '../lib/logger.js';
 import { SkillSyncError } from '../lib/errors.js';
 import { parseSelector, section, invalidNameError } from '../lib/items.js';
-import { findSkillFile } from '../lib/skills.js';
+import { findSkillFile, replaceSkill } from '../lib/skills.js';
 import { setFileVersion } from '../lib/frontmatter.js';
-import { relPath, snapshotAt, versionOf } from '../lib/merge.js';
+import { relPath, snapshotAt, versionOf, writeSnapshot, recordBases } from '../lib/merge.js';
 
 async function history(kind, name, limit = 30) {
   const raw = await getGit().raw([
@@ -42,7 +42,7 @@ function resolve(input) {
 export async function logCmd(item) {
   await readConfig();
   const { kind, name, id } = resolve(item);
-  await pullLatest().catch(() => {});
+  await pullLatest().catch(err => log.warn(`${err.message} Showing the last fetched history.`));
   const rows = await history(kind, name);
   if (rows.length === 0) {
     throw new SkillSyncError(`${id} has no history in the shared repo.`, 'Run: skillsync list');
@@ -81,17 +81,16 @@ export async function rollback(item, ref) {
   const localPath = kind.localPath(name);
   let backupPath = null;
   if (await fs.pathExists(localPath)) backupPath = await kind.backup(name);
-  await fs.remove(localPath);
-  for (const [rel, buf] of Object.entries(target.snap)) {
-    const dest = kind.kind === 'agent' ? localPath : join(localPath, rel);
-    await fs.ensureDir(join(dest, '..'));
-    await fs.writeFile(dest, buf);
-  }
+  if (kind.kind === 'agent') await writeSnapshot(target.snap, dirname(localPath));
+  else await replaceSkill(localPath, (dir) => writeSnapshot(target.snap, dir));
 
   // Carry the current shared version number so the next push bumps past it.
   const current = section(await readRegistry(), kind)[name]?.skillVersion;
   const mainFile = kind.kind === 'agent' ? localPath : findSkillFile(localPath)?.path;
   if (current && mainFile) setFileVersion(mainFile, current);
+
+  // The rollback replaces the current shared version on purpose, so push needs no merge.
+  await recordBases([id]);
 
   log.success(`Restored ${id} as of v${target.version || '?'} (${target.sha.slice(0, 7)}, ${target.date}) into ${kind.localLabel}`);
   if (backupPath) log.dim(`Your previous copy: ${backupPath}`);

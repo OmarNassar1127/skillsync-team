@@ -18,8 +18,17 @@ export function parseFrontmatter(raw) {
   return matter(raw, SAFE_MATTER_OPTIONS);
 }
 
+// YAML turns an unquoted 2026-12-24 into a Date.
+export function isoDate(value) {
+  if (!value) return new Date().toISOString().slice(0, 10);
+  return value instanceof Date && !Number.isNaN(value.getTime())
+    ? value.toISOString().slice(0, 10)
+    : String(value).split('T')[0];
+}
+
+// Top-level keys only: an indented `date:` belongs to another key or to a text block.
 function setOrAppendKey(lines, key, newValue) {
-  const keyRegex = new RegExp(`^(\\s*${key}:\\s*)(['"]?)([^'"\\n]*?)\\2(\\s*)$`);
+  const keyRegex = new RegExp(`^(${key}:\\s*)(['"]?)([^'"\\n]*?)\\2(\\s*)$`);
   for (let i = 0; i < lines.length; i++) {
     const m = lines[i].match(keyRegex);
     if (m) {
@@ -32,7 +41,7 @@ function setOrAppendKey(lines, key, newValue) {
 }
 
 function readKey(lines, key) {
-  const keyRegex = new RegExp(`^\\s*${key}:\\s*(['"]?)([^'"\\n]*?)\\1\\s*$`);
+  const keyRegex = new RegExp(`^${key}:\\s*(['"]?)([^'"\\n]*?)\\1\\s*$`);
   for (const line of lines) {
     const m = line.match(keyRegex);
     if (m) return m[2].trim();

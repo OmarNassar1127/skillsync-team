@@ -82,7 +82,7 @@ export async function removeSkillFromRegistry(registry, skillName, key = 'skills
 }
 
 export async function generateReadme(registry, repoUrl) {
-  const skillEntries = Object.values(registry.skills).sort((a, b) => a.name.localeCompare(b.name));
+  const skillEntries = Object.values(registry.skills).sort((a, b) => String(a.name).localeCompare(String(b.name)));
   const count = skillEntries.length;
 
   const rows = skillEntries.map(s => {
@@ -96,7 +96,7 @@ export async function generateReadme(registry, repoUrl) {
 ${rows.join('\n')}`
     : '_No skills shared yet. Run `skillsync push <skill-name>` to share your first skill._';
 
-  const agentEntries = Object.values(registry.agents || {}).sort((a, b) => a.name.localeCompare(b.name));
+  const agentEntries = Object.values(registry.agents || {}).sort((a, b) => String(a.name).localeCompare(String(b.name)));
   const agentRows = agentEntries.map(a => {
     const desc = a.description.split('\n')[0].trim().slice(0, 80);
     const tools = a.tools ? a.tools.join(', ') : 'all (inherits)';
@@ -159,7 +159,7 @@ as a shared registry. Skills are stored in \`~/.claude/skills/\` on each machine
 - **Push** a skill to share it with the team: \`skillsync push <skill-name>\`
 - **Pull** to get the latest skills: \`skillsync pull\`
 - **Team** overview: \`skillsync team\`
-- **Auto-sync** with \`skillsync link\` for automatic pulls at session start
+- **Auto-sync** with \`skillsync link\` to pull at most once per hour when you send a prompt
 
 See the [SkillSync documentation](https://github.com/OmarNassar1127/skillsync-team) for full details.
 `;

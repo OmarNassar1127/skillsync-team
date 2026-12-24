@@ -3,12 +3,12 @@ import chalk from 'chalk';
 import { readConfig, updateConfig } from '../lib/config.js';
 import { pullLatest } from '../lib/git.js';
 import { readRegistry } from '../lib/registry.js';
-import { effectiveSortTime } from '../lib/skills.js';
+import { effectiveSortTime, skillGrants } from '../lib/skills.js';
 import { log, spinner } from '../lib/logger.js';
 import { pickSkillsToPull } from '../lib/picker.js';
 import { readPolicy } from '../lib/policy.js';
 import { KINDS, section, nounFor, parseSelector } from '../lib/items.js';
-import { recordBases, lostChange, findBase, snapshotDisk, sameSnapshot, mergeIntoLocal } from '../lib/merge.js';
+import { recordBases, lostChange, findBase, snapshotDisk, sameSnapshot, mergeIntoLocal, copyExec } from '../lib/merge.js';
 import { unsubscribedSet } from './subscribe.js';
 
 function isInteractive() {
@@ -29,7 +29,7 @@ export async function pull(options) {
 
   const s1 = spinner('Pulling from shared repo...');
   try {
-    await pullLatest(options.theirs ? 'theirs' : undefined);
+    await pullLatest({ theirs: options.theirs });
     s1.succeed('Pulled latest from remote');
   } catch (err) {
     s1.fail('Pull failed');
@@ -94,13 +94,8 @@ export async function pull(options) {
     }
 
     const localChecksum = await kind.checksum(localPath);
-    if (localChecksum === entry.checksum) {
-      unchangedSkills.push(id);
-      continue;
-    }
-
-    const repoChecksum = await kind.checksum(repoPath);
-    if (localChecksum === repoChecksum) {
+    if (localChecksum === await kind.checksum(repoPath)) {
+      await copyExec(kind, repoPath, localPath);
       unchangedSkills.push(id);
       continue;
     }
@@ -112,6 +107,8 @@ export async function pull(options) {
       const base = await findBase(kind, name, id, kind.metadata(localPath).version);
       if (!base) { unknown.push(id); continue; }
       if (!sameSnapshot(base.snap, await snapshotDisk(kind, localPath))) {
+        // A base guessed from the version number can belong to an unrelated skill of the same name.
+        if (!base.recorded) { unknown.push(id); continue; }
         if (sameSnapshot(base.snap, await snapshotDisk(kind, repoPath))) ahead.push(id);
         else toMerge.push({ ...row, base: base.snap });
         continue;
@@ -121,7 +118,7 @@ export async function pull(options) {
     }
 
     const ts = await kind.timestamps(repoPath);
-    updatedRows.push({ ...row, status: 'updated', bornAt: ts.bornAt, newestMtime: ts.newestMtime });
+    updatedRows.push({ ...row, localChecksum, status: 'updated', bornAt: ts.bornAt, newestMtime: ts.newestMtime });
   }
 
   for (const h of held) {
@@ -134,11 +131,20 @@ export async function pull(options) {
   for (const id of unknown) {
     log.warn(`Held ${id}: it differs from the shared copy and skillsync cannot tell which is newer. Compare with skillsync diff ${id}; share yours with skillsync push ${id}, or take theirs with skillsync pull -s ${id}.`);
   }
-  const merged = [];
+  await recordBases(unchangedSkills);
+  const skippedUnsafe = [];
   for (const row of toMerge) {
+    const refusal = await agentRefusal(row.kind, row.kind.repoPath(row.itemName), policyState);
+    if (refusal) { skippedUnsafe.push({ name: row.name, reason: refusal }); continue; }
     const backupPath = await row.kind.backup(row.itemName);
-    const result = await mergeIntoLocal(row.kind, row.kind.localPath(row.itemName), row.kind.repoPath(row.itemName), row.base, `theirs (${row.pushedBy || 'team'})`);
-    merged.push({ ...row, ...result, backupPath });
+    let result;
+    try {
+      result = await mergeIntoLocal(row.kind, row.kind.localPath(row.itemName), row.kind.repoPath(row.itemName), row.base, `theirs (${row.pushedBy || 'team'})`);
+    } catch (err) {
+      skippedUnsafe.push({ name: row.name, reason: err.message });
+      continue;
+    }
+    await recordBases([row.name]);
     const left = [...result.conflicts, ...result.binary];
     if (left.length > 0) {
       log.warn(`Merged ${row.name} with conflicts in ${left.join(', ')}: fix the marked lines, then skillsync push ${row.name}. Your copy before the merge: ${backupPath}`);
@@ -146,7 +152,6 @@ export async function pull(options) {
       log.success(`Merged ${row.name}: your edits plus ${row.pushedBy || 'the team'}'s update. Share it with skillsync push ${row.name}.`);
     }
   }
-  await recordBases(merged.map(r => r.name));
 
   const candidateRows = [...newRows, ...updatedRows].sort(
     (a, b) => effectiveSortTime(b) - effectiveSortTime(a)
@@ -157,8 +162,9 @@ export async function pull(options) {
   }
 
   if (candidateRows.length === 0) {
+    reportUnsafe(skippedUnsafe);
     await updateConfig({ lastPull: new Date().toISOString() });
-    log.success(held.length > 0 ? 'Nothing else to pull.' : 'Everything is up to date.');
+    log.success(held.length + toMerge.length + ahead.length + unknown.length + skippedUnsafe.length > 0 ? 'Nothing else to pull.' : 'Everything is up to date.');
     if (unchangedSkills.length > 0) {
       log.dim(`Unchanged: ${unchangedSkills.length} ${nounFor(unchangedSkills, 2)}`);
     }
@@ -179,13 +185,19 @@ export async function pull(options) {
   const selectedSet = new Set(selected);
   const newApplied = [];
   const updatedApplied = [];
-  const skippedUnsafe = [];
 
   for (const row of [...newRows, ...updatedRows]) {
     if (!selectedSet.has(row.name)) continue;
     try {
       const refusal = await agentRefusal(row.kind, row.kind.repoPath(row.itemName), policyState);
       if (refusal) throw new Error(refusal);
+      // The picker can stay open for a while; another session may have written this item.
+      const localPath = row.kind.localPath(row.itemName);
+      const current = await fs.pathExists(localPath) ? await row.kind.checksum(localPath) : undefined;
+      if (current !== row.localChecksum) {
+        log.warn(`Kept ${row.name}: your copy changed while this pull was running. Run skillsync pull again.`);
+        continue;
+      }
       if (row.status === 'new') {
         await row.kind.copyFromRepo(row.itemName);
         newApplied.push(row);
@@ -224,15 +236,12 @@ export async function pull(options) {
     log.dim(`\n  Unchanged: ${unchangedSkills.length} ${nounFor(unchangedSkills, 2)}`);
   }
 
-  if (skippedUnsafe.length > 0) {
-    const what = skippedUnsafe.every(s => !s.name.startsWith('agent:'))
-      ? 'skill(s) — possible tampering in the shared repo:'
-      : 'item(s) — possible tampering in the shared repo, or a repo policy violation:';
-    log.warn(`Skipped ${skippedUnsafe.length} unsafe ${what}`);
-    for (const s of skippedUnsafe) {
-      log.skill(chalk.red(s.name), chalk.red(s.reason));
+  for (const r of [...newApplied, ...updatedApplied]) {
+    if (r.kind.kind === 'skill' && skillGrants(r.kind.localPath(r.itemName)).hooks) {
+      log.warn(`${r.name} sets hooks: it runs commands without asking when it is used. Read its SKILL.md.`);
     }
   }
+  reportUnsafe(skippedUnsafe);
 
   const applied = [...newApplied, ...updatedApplied].map(r => r.name);
   const skipped = candidateRows.length - selected.length;
@@ -243,5 +252,16 @@ export async function pull(options) {
     );
   } else {
     log.success(`Pulled ${newApplied.length} new, ${updatedApplied.length} updated ${applied.length ? nounFor(applied, 1) : 'skill'}(s).`);
+  }
+}
+
+function reportUnsafe(skippedUnsafe) {
+  if (skippedUnsafe.length === 0) return;
+  const what = skippedUnsafe.every(s => !s.name.startsWith('agent:'))
+    ? 'skill(s) — possible tampering in the shared repo:'
+    : 'item(s) — possible tampering in the shared repo, or a repo policy violation:';
+  log.warn(`Skipped ${skippedUnsafe.length} unsafe ${what}`);
+  for (const s of skippedUnsafe) {
+    log.skill(chalk.red(s.name), chalk.red(s.reason));
   }
 }

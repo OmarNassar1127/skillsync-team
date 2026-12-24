@@ -10,6 +10,7 @@ import os from 'node:os';
 import { join, dirname, basename } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { getGit } from './git.js';
+import { REPO_DIR } from './paths.js';
 import { assertSafeRepoSkill, readEntry } from './skills.js';
 import { readConfig, updateConfig } from './config.js';
 import { parseFrontmatter } from './frontmatter.js';
@@ -36,22 +37,39 @@ export async function snapshotDisk(kind, path) {
   return out;
 }
 
+// Contents of blobs in the clone, in the order asked, with one git process for all of them.
+function readBlobs(names) {
+  if (names.length === 0) return [];
+  const { stdout, stderr, error } = spawnSync('git', ['cat-file', '--batch'], {
+    cwd: REPO_DIR, input: `${names.join('\n')}\n`, maxBuffer: Infinity,
+  });
+  if (error) throw error;
+  let pos = 0;
+  return names.map((name) => {
+    // "<id> blob <size>\n<contents>\n", or "<name> missing\n"
+    const eol = stdout.indexOf(10, pos);
+    const size = stdout.toString('utf8', pos, eol).match(/^[0-9a-f]+ blob (\d+)$/)?.[1];
+    if (size === undefined) throw new Error(`git cannot read ${name}: ${stderr.toString().trim() || 'missing'}`);
+    pos = eol + 1 + Number(size) + 1;
+    return stdout.subarray(eol + 1, pos - 1);
+  });
+}
+
 // { relativeFile: Buffer } for an item at a repo commit.
 export async function snapshotAt(sha, kind, name) {
-  const g = getGit();
   const rel = relPath(kind, name);
   const out = {};
   if (kind.kind === 'agent') {
-    out[basename(rel)] = Buffer.from(await g.binaryCatFile(['blob', `${sha}:${rel}`]));
+    [out[basename(rel)]] = readBlobs([`${sha}:${rel}`]);
     return out;
   }
-  const listing = await g.raw(['ls-tree', '-r', '-z', sha, '--', `${rel}/`]);
-  for (const line of listing.split('\0').filter(Boolean)) {
-    const [, mode, blob, file] = line.match(/^(\d+) \w+ (\w+)\t([\s\S]*)$/);
-    const buf = Buffer.from(await g.binaryCatFile(['blob', blob]));
-    buf.exec = mode === '100755';
-    out[file.slice(rel.length + 1)] = buf;
-  }
+  const listing = await getGit().raw(['ls-tree', '-r', '-z', sha, '--', `${rel}/`]);
+  const entries = listing.split('\0').filter(Boolean).map(line => line.match(/^(\d+) \w+ (\w+)\t([\s\S]*)$/));
+  const bufs = readBlobs(entries.map(([, , blob]) => blob));
+  entries.forEach(([, mode, , file], i) => {
+    bufs[i].exec = mode === '100755';
+    out[file.slice(rel.length + 1)] = bufs[i];
+  });
   return out;
 }
 
@@ -95,7 +113,7 @@ export function versionOf(snapshot, kind) {
   }
 }
 
-// { snap, recorded } for a three-way merge, or null when no common ancestor is known.
+// { sha, snap, recorded } for a three-way merge, or null when no common ancestor is known.
 // recorded=false means the base was guessed from the version number.
 export async function findBase(kind, name, id, localVersion) {
   const g = getGit();
@@ -104,7 +122,7 @@ export async function findBase(kind, name, id, localVersion) {
   if (recorded) {
     try {
       const snap = await snapshotAt(recorded, kind, name);
-      if (Object.keys(snap).length > 0) return { snap, recorded: true };
+      if (Object.keys(snap).length > 0) return { sha: recorded, snap, recorded: true };
     } catch {
       // Commit gone (force-push) or item absent there: fall through to the heuristic.
     }
@@ -119,7 +137,7 @@ export async function findBase(kind, name, id, localVersion) {
   for (const sha of shas) {
     try {
       const snap = await snapshotAt(sha, kind, name);
-      if (versionOf(snap, kind) === String(localVersion)) return { snap, recorded: false };
+      if (versionOf(snap, kind) === String(localVersion)) return { sha, snap, recorded: false };
     } catch {
       // Item deleted in this commit; keep looking.
     }

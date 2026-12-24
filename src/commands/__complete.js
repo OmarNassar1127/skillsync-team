@@ -5,7 +5,7 @@ const SUBCOMMANDS = [
   'init', 'push', 'pull', 'list', 'status', 'team',
   'link', 'unlink', 'remove', 'diff', 'update',
   'archive', 'unarchive', 'archived', 'completion', 'search', 'version', 'ignore',
-  'subscribe', 'log', 'rollback',
+  'subscribe', 'log', 'rollback', 'new',
 ];
 
 const SHELLS = ['bash', 'zsh', 'fish'];

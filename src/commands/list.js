@@ -124,7 +124,7 @@ export async function list() {
   log.dim(`${total} total ${what}${synced.length} synced, ${localOnly.length} local, ${remoteOnly.length} remote${archivedSuffix})`);
 }
 
-function timeAgo(isoString) {
+export function timeAgo(isoString) {
   if (!isoString) return '';
   const diff = Date.now() - new Date(isoString).getTime();
   const mins = Math.floor(diff / 60000);

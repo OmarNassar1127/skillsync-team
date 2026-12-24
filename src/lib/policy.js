@@ -5,8 +5,8 @@ import { SkillSyncError } from './errors.js';
 
 // Frontmatter fields that let a subagent run code or skip permission prompts on every
 // machine that pulls it. Refused unless the repo policy lists them in agents.allowFields.
-const RISKY_FIELDS = ['hooks', 'mcpServers', 'permissionMode'];
-const SAFE_PERMISSION_MODES = new Set(['default', 'manual', 'plan']);
+export const RISKY_FIELDS = ['hooks', 'mcpServers', 'permissionMode'];
+export const SAFE_PERMISSION_MODES = new Set(['default', 'manual', 'plan']);
 
 function assertStringArray(value, key) {
   if (value === undefined) return;

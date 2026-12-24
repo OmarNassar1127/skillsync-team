@@ -1,8 +1,8 @@
-import { checkbox } from '@inquirer/prompts';
+import { checkbox, Separator } from '@inquirer/prompts';
 import chalk from 'chalk';
 import { SkillSyncError } from './errors.js';
 
-function isInteractive() {
+export function isInteractive() {
   return process.stdin.isTTY && process.stdout.isTTY;
 }
 
@@ -118,6 +118,70 @@ export async function pickSkillsToUnarchive(rows) {
   });
 
   return runCheckbox('Select skills to unarchive (space to toggle, enter to confirm)', choices);
+}
+
+const cut = (text, width) => (text.length > width ? `${text.slice(0, Math.max(0, width - 1))}…` : text);
+
+// The menu of `skillsync new`. `d` shows the diff of the current row: the checkbox prompt has no
+// key for that, so `d` closes it as Enter does, and it opens again on the same row with the same
+// ticks. Returns null when the prompt is cancelled (Ctrl-C).
+export async function pickNew(rows, showDiff) {
+  ensureInteractive('new');
+  const columns = process.stdout.columns || 80;
+  const widest = (key, max) => Math.min(max, Math.max(...rows.map(r => r[key].length)));
+  const [nameW, byW, agoW] = [widest('name', 28), widest('by', 12), widest('ago', 8)];
+  const line = (r) => {
+    const risk = r.risks.length > 0 ? `! ${r.risks.map(x => x.type).join(', ')}  ` : '';
+    const room = columns - nameW - byW - agoW - 9;
+    return `${cut(r.name, nameW).padEnd(nameW)}  ${chalk.dim(`${cut(r.by, byW).padEnd(byW)}  ${r.ago.padEnd(agoW)}`)}  `
+      + `${chalk.yellow(cut(risk, room))}${cut(r.summary, room - risk.length)}`;
+  };
+
+  let ticked = [];
+  let current = 0;
+  for (;;) {
+    let wantsDiff = false;
+    const context = {};
+    const group = (title, list) => (list.length === 0 ? [] : [
+      new Separator(chalk.bold(title)),
+      ...list.map(r => ({ name: line(r), short: r.name, value: r.name, checked: ticked.includes(r.name), description: r.details })),
+    ]);
+    const onKey = (_, key) => {
+      if (key?.name !== 'd' || key.ctrl || key.meta) return;
+      wantsDiff = true;
+      context.clearPromptOnDone = true;
+      process.stdin.emit('keypress', '', { name: 'enter' });
+    };
+    const prompt = checkbox({
+      message: 'Select what you want. New items you leave unticked are not offered again.',
+      choices: [...group('New', rows.filter(r => r.status === 'new')), ...group('Changed', rows.filter(r => r.status !== 'new'))],
+      pageSize: Math.max(5, Math.min(20, (process.stdout.rows || 24) - 12)),
+      loop: false,
+      shortcuts: { invert: null },
+      theme: {
+        style: {
+          // Called for the current row on each render.
+          description: (text) => { current = rows.findIndex(r => r.details === text); return text; },
+          keysHelpTip: (keys) => [...keys, ['d', 'diff (q: back)'], ['ctrl-c', 'later']]
+            .map(([key, action]) => `${chalk.bold(key)} ${chalk.dim(action)}`).join(chalk.dim(' • ')),
+        },
+      },
+    }, context);
+    const down = current;
+    process.stdin.on('keypress', onKey);
+    // The prompt starts on the next tick, on its first row.
+    setImmediate(() => { for (let i = 0; i < down; i++) process.stdin.emit('keypress', '', { name: 'down' }); });
+    try {
+      ticked = await prompt;
+    } catch (err) {
+      if (err.name === 'ExitPromptError') return null;
+      throw err;
+    } finally {
+      process.stdin.removeListener('keypress', onKey);
+    }
+    if (!wantsDiff) return ticked;
+    await showDiff(rows[current]).catch(err => console.error(chalk.red(`  ${err.message}`)));
+  }
 }
 
 // Same rows as the push picker. Items already ignored start checked.

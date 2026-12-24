@@ -23,7 +23,7 @@ const SKIP_UPDATE_BANNER = new Set(['update', 'completion', 'version', 'hook-pul
 
 // Commands that write to the shared repo or install things on this machine.
 // CI mode is read-only: these refuse with a non-zero exit.
-const WRITE_COMMANDS = new Set(['init', 'push', 'remove', 'archive', 'unarchive', 'link', 'unlink', 'ignore', 'subscribe', 'rollback', 'hook-pull']);
+const WRITE_COMMANDS = new Set(['init', 'push', 'remove', 'archive', 'unarchive', 'link', 'unlink', 'ignore', 'subscribe', 'rollback', 'hook-pull', 'new']);
 
 const ciEnv = isCiEnv();
 // In CI, never let an error print a token, even an unexpected one.
@@ -124,6 +124,16 @@ program
     const { pull } = await import('./commands/pull.js');
     await pull(options);
   }, 'pull'));
+
+program
+  .command('new')
+  .option('-a, --all', 'Also show items you turned down and changes you left out before')
+  .option('--json', 'Print JSON, without the menu')
+  .description('Show what the team shared or changed since you last looked, and choose what to install')
+  .action(wrapAction(async (options) => {
+    const { newItems } = await import('./commands/new.js');
+    await newItems(options);
+  }, 'new'));
 
 program
   .command('list')

@@ -1,6 +1,11 @@
 import chalk from 'chalk';
 import ora from 'ora';
 
+// Names, versions and descriptions come from the shared repo: no line breaks, no control codes.
+export const oneLine = (text) => String(text ?? '').replace(/[\s\x00-\x1f\x7f-\x9f]+/g, ' ').trim();
+
+export const listSome = (items, max) => items.slice(0, max).join(', ') + (items.length > max ? ` and ${items.length - max} more` : '');
+
 export const log = {
   info: (msg) => console.log(chalk.blue('  ' + msg)),
   success: (msg) => console.log(chalk.green('  ' + msg)),

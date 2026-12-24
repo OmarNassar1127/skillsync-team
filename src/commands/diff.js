@@ -6,16 +6,18 @@ import { log } from '../lib/logger.js';
 import { parseSelector, notFound, invalidNameError } from '../lib/items.js';
 
 // pager: false inside push prompts, so the diff does not stop in `less` mid-flow.
-export function runGitDiff(srcDir, dstDir, { pager = true } = {}) {
+// stay: `less` also waits for q when the diff fits on the screen (git tells it to quit).
+export function runGitDiff(srcDir, dstDir, { pager = true, stay = false } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(
       'git',
       [...(pager ? [] : ['--no-pager']), 'diff', '--no-index', '--color=always', srcDir, dstDir],
-      { stdio: 'inherit' }
+      { stdio: 'inherit', env: stay ? { LESS: 'R', ...process.env } : process.env }
     );
     child.on('error', reject);
-    child.on('exit', (code) => {
+    child.on('exit', (code, signal) => {
       if (code === 0 || code === 1) resolve(code);
+      else if (signal === 'SIGPIPE' || code === 141) resolve(1); // the pager was closed before the end
       else reject(new Error(`git diff exited with code ${code}`));
     });
   });
@@ -72,7 +74,7 @@ export async function diff(skillName, options) {
   log.header(`${id} — ${direction}`);
 
   const [src, dst] = options.pull ? [localPath, repoPath] : [repoPath, localPath];
-  const code = await runGitDiff(src, dst, { pager: !options.noPager });
+  const code = await runGitDiff(src, dst, { pager: !options.noPager, stay: options.stay });
 
   if (code === 0) {
     log.newline();

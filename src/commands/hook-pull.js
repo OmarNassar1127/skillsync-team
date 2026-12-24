@@ -14,6 +14,7 @@ import { readPolicy } from '../lib/policy.js';
 import { KINDS, section } from '../lib/items.js';
 import { findBase, snapshotDisk, sameSnapshot, recordBases, lostChange, copyExec } from '../lib/merge.js';
 import { skillGrants } from '../lib/skills.js';
+import { oneLine } from '../lib/logger.js';
 import { agentRefusal } from './pull.js';
 import { unsubscribedSet } from './subscribe.js';
 
@@ -115,5 +116,5 @@ export async function hookPull() {
   }
   // This output goes into Claude's context, and names and versions come from the repo:
   // one line each, limited length.
-  for (const line of lines) console.log(`[SkillSync] ${line.replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').slice(0, 400)}`);
+  for (const line of lines) console.log(`[SkillSync] ${oneLine(line).slice(0, 400)}`);
 }

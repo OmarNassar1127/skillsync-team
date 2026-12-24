@@ -101,10 +101,15 @@ export function sameSnapshot(a, b) {
   return ka.length === Object.keys(b).length && ka.every(k => b[k] && a[k].equals(b[k]));
 }
 
-export function versionOf(snapshot, kind) {
-  const main = kind.kind === 'agent'
+// The file with the frontmatter.
+export function mainFile(snapshot, kind) {
+  return kind.kind === 'agent'
     ? Object.values(snapshot)[0]
     : snapshot[Object.keys(snapshot).find(k => k.toLowerCase() === 'skill.md')];
+}
+
+export function versionOf(snapshot, kind) {
+  const main = mainFile(snapshot, kind);
   if (!main) return null;
   try {
     return String(parseFrontmatter(main.toString('utf8')).data?.version ?? '') || null;
@@ -280,6 +285,7 @@ export async function writeSnapshot(snap, root) {
 export async function materialize(kind, name, snap) {
   const dir = await fs.mkdtemp(join(os.tmpdir(), 'skillsync-base-'));
   const root = kind.kind === 'agent' ? dir : join(dir, name);
+  await fs.ensureDir(root);
   await writeSnapshot(snap, root);
-  return { dir, path: kind.kind === 'agent' ? join(dir, Object.keys(snap)[0]) : root };
+  return { dir, path: kind.kind === 'agent' ? join(dir, basename(kind.repoPath(name))) : root };
 }

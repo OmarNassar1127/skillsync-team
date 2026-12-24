@@ -65,6 +65,7 @@ You can use both. Each push also writes `.claude-plugin/marketplace.json`, so th
 | `init <repo-url>` | Connect to a shared repo |
 | `push [name]` | Share an item. No name: menu |
 | `pull` | Get new and updated items. In a terminal: menu |
+| `new` | See what the team shared or changed, and select what you want. See [What is new](#what-is-new) |
 | `diff <name>` | Compare your copy with the shared copy. `--pull` reverses the direction |
 | `list`, `status` | Show all items, or only the differences |
 | `search [query]` | Search shared and local items, then push, pull or compare the result |
@@ -104,6 +105,23 @@ If you changed the content but not `version:`, SkillSync increases the version a
 | `-a, --all` | Pull all items without the menu |
 | `-s, --skill <name>` | Pull one item and replace your copy. Your copy is backed up |
 | `--ci`, `--ref`, `--into` | See [CI mode](#ci-mode) |
+
+## What is new
+
+`skillsync new` shows the skills and subagents that the team shared or changed since you last looked. Each line has the name, the person, the date and the purpose. A change also has the versions, the number of lines and the commit message. Press space to select an item, `d` to read the diff, and Enter to confirm.
+
+| | Selected | Not selected |
+|---|---|---|
+| New: not on your machine | Installed | You are unsubscribed from it. `pull` and auto-sync leave it out |
+| Changed: you have an older version | Updated, or merged with your own edits, as `pull` does | Your copy stays. The item is shown again after its next change |
+
+- `skillsync new --all` also shows the items that you did not select before. `skillsync subscribe <name>` makes one of them new again.
+- "Since you last looked" means: since you last confirmed the menu, or ran the command when there was nothing to select. The first time, the command shows everything that is different from your machine. If you stop with Ctrl-C, nothing is recorded.
+- `!` marks what an item can do without asking you: `hooks`, `allowed-tools`, commands that run when the skill loads, and a `permissionMode` or `mcpServers` that the repo policy allows. It also marks scripts. For a change, it marks only what is different from your copy. SkillSync asks again before it installs an item with `hooks`.
+- An item that `pull` holds or refuses is shown with the reason. You cannot select it.
+- If you use auto-sync, the command also lists what the hook installed since you last looked.
+
+Without a terminal, or with `--json`, the command only prints the list. It does not install or record anything. Thus you can ask Claude: "Run `skillsync new --json` and tell me which items are useful for me."
 
 ## What happens to your changes
 
@@ -226,7 +244,7 @@ skillsync completion fish > ~/.config/fish/completions/skillsync.fish
 
 | Path in `~/.skillsync/` | Content |
 |---|---|
-| `config.json` | Repo URL, your name, and your `ignore`, `excludeSkills` and `unsubscribed` lists |
+| `config.json` | Repo URL, your name, your `ignore`, `excludeSkills` and `unsubscribed` lists, and the last commit you looked at (`lastLook`) |
 | `repo/` | Clone of the shared repo. SkillSync manages it. Edit skills in `~/.claude/skills/`, not here |
 | `backups/` | Copies made before a merge or a replacement. SkillSync does not delete them |
 | `archive/`, `archive-agents/` | Archived items |

@@ -2,6 +2,50 @@
 
 All notable changes to `skillsync-team`.
 
+## [3.4.0] - 2026-12-24
+
+> **No lost changes in the shared repo, and stricter handling of what comes out of it.**
+
+Existing shared repos and configs keep working. Members on 3.3 and 3.4 can use the same repo, but a push from 3.3 can still cause the first two bugs below, so update everyone.
+
+### Fixed: lost changes
+
+- **Two members who pushed at the same moment.** The second push replaced the lines of the first without a message, and a new skill of the first member could disappear from `registry.json`. The second push now starts again on top of the first, with the usual merge check. `remove` stops if a teammate pushed a new version while you confirmed.
+- **A push that stopped half way deleted a skill for the team.** If a copy into the clone failed (an unreadable file, a skill folder that is a symlink) or the process was killed, the next push of any other item also sent the deletion. Copies are now complete or not done, and leftovers are set aside.
+- **A push that failed blocked every later command.** The commit stayed in the clone, `list` showed the item as shared, and after a teammate's push every `pull` and `push` ended in a merge conflict. A failed push now leaves no commit. Clones that are already blocked recover on the next command; the unsent commits stay on a branch.
+- **Updates and `rollback` deleted `.git` and `node_modules` inside a skill, without a backup.** `pull -s` and `rollback` also removed gitignored files such as `.env`. They stay now.
+- **An update that was killed left half a skill**, which then looked like your own edit. Updates are now switched in one step. `config.json` and `settings.json` are written the same way.
+- **`pull` merged a shared skill into an unrelated local skill** with the same name and version number, with conflict markers. It is held now.
+- **Two sessions on one machine** used the clone at the same time. A lock allows one command at a time.
+- An item that another session changed while the `pull` menu was open is no longer replaced.
+
+### Fixed: security
+
+- A symlink such as `README.md -> ../../.zshrc` in the shared repo made the next `push` overwrite that file. `skills` as a symlink made `push` delete the local skill. Links in these paths stop the command.
+- A merge followed symlinks in the shared copy, so the content of a local file could end up in your skill and in the next push. It also skipped the subagent checks, so a merge could add `permissionMode: bypassPermissions`.
+- One refused item stopped the auto-sync hook for all items after it.
+- Names and versions from the shared repo could add lines of text to Claude's context through the hook output.
+
+### Fixed: other
+
+- Items with accents in a file name never received updates from the hook.
+- `core.autocrlf` and a global gitignore changed or dropped files on push, so the item looked edited and CI refused its checksum.
+- `chmod +x` alone was not pushed, and a merge or `rollback` removed the executable bit.
+- After `push --pr` was merged, the item kept showing as edited. `rollback` of a teammate's version that you had not pulled could not be pushed.
+- `init` with a wrong URL deleted the working clone. `init` that was stopped at the name question could not be run again. Without a terminal it exited with code 0 and did nothing. Switching repos deleted your `ignore` and `excludeSkills` lists.
+- The version bump changed indented `version:` and `date:` lines, including text in a description. Dates in `registry.json` and the generated README were wrong or empty.
+- A skill folder that is a symlink can be pushed, and stays a symlink after an update.
+
+### Changed
+
+- **The auto-sync hook does not install a skill with new or changed `hooks`.** Use `skillsync pull -s <name>` after you read it. The hook names the `allowed-tools` of new and changed skills. `pull` warns about `hooks`.
+- The hook stops after 10 seconds without an answer, and never asks for a password.
+- `push` exits with code 1 when one of several items failed.
+- Files that a `.gitignore` in the skill excludes are not part of the item. Git never committed them, but they were in the checksum.
+- The README is shorter and compares SkillSync with plugin marketplaces.
+
+Test: `tests/safety.sh`.
+
 ## [3.3.2] — 2026-12-07
 
 > **`pull` never overwrites edits you have not pushed.**
